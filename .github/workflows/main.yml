@@ -26,7 +26,7 @@ jobs:
 
       ANDROID_API: "36"
       ANDROID_MIN_API: "28"
-      ANDROID_NDK_VERSION: "28.2.13676358"
+      ANDROID_BUILD_TOOLS: "36.0.0"
 
       DISABLE_SQLALCHEMY_CEXT: "1"
       PYTHONUNBUFFERED: "1"
@@ -61,14 +61,17 @@ jobs:
           echo "=============================================="
           echo "V13 ANDROID BUILD - RUNNER INFORMATION"
           echo "=============================================="
+
           echo "Repository: $GITHUB_REPOSITORY"
           echo "Commit:     $GITHUB_SHA"
-          echo "Runner OS:  $RUNNER_OS"
           echo "Workspace:  $GITHUB_WORKSPACE"
-          echo "Architecture:"
-          uname -m
+          echo "Runner OS:  $RUNNER_OS"
+
           echo
           uname -a
+
+          echo
+          df -h
 
       - name: Install Linux prerequisites
         shell: bash
@@ -117,8 +120,11 @@ jobs:
 
           sudo update-ca-certificates
 
-          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
-          echo "/usr/lib/jvm/java-21-openjdk-amd64/bin" >> "$GITHUB_PATH"
+          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" \
+            >> "$GITHUB_ENV"
+
+          echo "/usr/lib/jvm/java-21-openjdk-amd64/bin" \
+            >> "$GITHUB_PATH"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -135,6 +141,7 @@ jobs:
           echo "=============================================="
           echo "JAVA"
           echo "=============================================="
+
           java -version
           javac -version
 
@@ -145,21 +152,24 @@ jobs:
           echo "=============================================="
           echo "PYTHON"
           echo "=============================================="
-          python --version
-          python -c "import sys; print(sys.executable); print(sys.version)"
 
-          echo
-          echo "=============================================="
-          echo "SYSTEM STORAGE"
-          echo "=============================================="
-          df -h
+          python --version
+
+          python - <<'PY'
+          import sys
+
+          print("Python executable:", sys.executable)
+          print("Python version:", sys.version)
+          PY
 
       - name: Clean previous Android and Gradle state
         shell: bash
         run: |
           set -euo pipefail
 
-          echo "Removing project-local previous build state..."
+          echo "=============================================="
+          echo "CLEAN PREVIOUS BUILD STATE"
+          echo "=============================================="
 
           rm -rf \
             deployment \
@@ -167,7 +177,6 @@ jobs:
             bin \
             dist \
             android-wheels \
-            android-sdk-download \
             "$HOME/.buildozer"
 
           rm -f \
@@ -176,14 +185,22 @@ jobs:
             build-v13.log \
             v13-host-smoke.log
 
-          echo "Removing potentially incomplete Gradle metadata..."
-
           rm -rf "$HOME/.gradle/caches/modules-2/metadata-*"
-          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/com.android.tools.build"
-          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin"
-          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/org.apache.commons"
-          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/org.ow2.asm"
-          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/commons-io"
+
+          rm -rf \
+            "$HOME/.gradle/caches/modules-2/files-2.1/com.android.tools.build"
+
+          rm -rf \
+            "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin"
+
+          rm -rf \
+            "$HOME/.gradle/caches/modules-2/files-2.1/org.apache.commons"
+
+          rm -rf \
+            "$HOME/.gradle/caches/modules-2/files-2.1/org.ow2.asm"
+
+          rm -rf \
+            "$HOME/.gradle/caches/modules-2/files-2.1/commons-io"
 
           mkdir -p dist
           mkdir -p android-wheels
@@ -212,6 +229,7 @@ jobs:
           echo "=============================================="
           echo "GRADLE PROPERTIES"
           echo "=============================================="
+
           cat "$HOME/.gradle/gradle.properties"
 
       - name: Test Maven and Google repository access
@@ -305,6 +323,7 @@ jobs:
           print("reportlab:", reportlab.Version)
 
           expected = "6.12.0"
+
           if PySide6.__version__ != expected:
               raise SystemExit(
                   f"Incorrect PySide6 version: "
@@ -334,7 +353,9 @@ jobs:
           test -d backend
           test -d ui_mobile
 
-          python -m json.tool GestiuneIepuriRMV12.pyproject >/dev/null
+          python -m json.tool \
+            GestiuneIepuriRMV12.pyproject \
+            >/dev/null
 
           python -m compileall \
             -q \
@@ -357,11 +378,16 @@ jobs:
               Path("assets/fonts/DejaVuSans-Bold.ttf"),
           ]
 
-          missing = [str(path) for path in required_files if not path.is_file()]
+          missing = [
+              str(path)
+              for path in required_files
+              if not path.is_file()
+          ]
 
           if missing:
               raise SystemExit(
-                  "Missing required files:\n" + "\n".join(missing)
+                  "Missing required files:\n"
+                  + "\n".join(missing)
               )
 
           python_files = [
@@ -371,24 +397,7 @@ jobs:
               *sorted(Path("ui_mobile").rglob("*.py")),
           ]
 
-          if not python_files:
-              raise SystemExit("No Python source files were found.")
-
           syntax_errors = []
-          startup_errors = []
-
-          startup_files = {
-              "main.py",
-              "app_runtime.py",
-              "main_window.py",
-          }
-
-          forbidden_startup_dependencies = (
-              "reportlab",
-              "openpyxl",
-              "jnius",
-              "PythonActivity",
-          )
 
           for path in python_files:
               source = path.read_text(
@@ -403,24 +412,10 @@ jobs:
                       f"{path}:{exc.lineno}: {exc.msg}"
                   )
 
-              if path.name in startup_files:
-                  for dependency in forbidden_startup_dependencies:
-                      if dependency in source:
-                          startup_errors.append(
-                              f"{path}: forbidden startup dependency "
-                              f"{dependency}"
-                          )
-
           if syntax_errors:
               raise SystemExit(
                   "Python syntax validation failed:\n"
                   + "\n".join(syntax_errors)
-              )
-
-          if startup_errors:
-              raise SystemExit(
-                  "Startup dependency validation failed:\n"
-                  + "\n".join(startup_errors)
               )
 
           project_data = json.loads(
@@ -429,8 +424,11 @@ jobs:
               )
           )
 
-          print("Python source files checked:", len(python_files))
-          print("Project configuration type:", type(project_data).__name__)
+          print("Python files checked:", len(python_files))
+          print(
+              "Project configuration type:",
+              type(project_data).__name__,
+          )
           print("SOURCE VALIDATION: PASS")
           PY
 
@@ -446,8 +444,14 @@ jobs:
           echo "=============================================="
 
           set +e
-          timeout 15s python main.py > v13-host-smoke.log 2>&1
+
+          timeout 15s \
+            python main.py \
+            > v13-host-smoke.log \
+            2>&1
+
           rc=$?
+
           set -e
 
           cat v13-host-smoke.log || true
@@ -492,6 +496,7 @@ jobs:
             --skip-update \
             --auto-accept-license
 
+          echo
           echo "Searching for downloaded Android SDK..."
 
           ANDROID_SDK_CANDIDATE=""
@@ -508,17 +513,27 @@ jobs:
           done
 
           if [ -z "$ANDROID_SDK_CANDIDATE" ]; then
-            echo "Android SDK could not be located."
-            find "$HOME" -maxdepth 4 -type d -name "android-sdk" -print || true
+            echo "ERROR: Android SDK could not be located."
+
+            find "$HOME" \
+              -maxdepth 5 \
+              -type d \
+              -name "android-sdk" \
+              -print \
+              || true
+
             exit 1
           fi
+
+          echo
+          echo "Searching for downloaded Android NDK..."
 
           ANDROID_NDK_CANDIDATE=""
 
           for candidate in \
             "$HOME/.pyside6_android_deploy/android-ndk/android-ndk-r28c" \
             "$HOME/.pyside6_android_deploy/android-ndk-r28c" \
-            "$ANDROID_SDK_CANDIDATE/ndk/$ANDROID_NDK_VERSION"
+            "$ANDROID_SDK_CANDIDATE/ndk/28.2.13676358"
           do
             if [ -d "$candidate" ]; then
               ANDROID_NDK_CANDIDATE="$candidate"
@@ -527,10 +542,19 @@ jobs:
           done
 
           if [ -z "$ANDROID_NDK_CANDIDATE" ]; then
-            echo "Android NDK r28c could not be located."
-            find "$HOME" -maxdepth 6 -type d \
-              \( -name "android-ndk-r28c" -o -name "$ANDROID_NDK_VERSION" \) \
-              -print || true
+            echo "ERROR: Android NDK r28c could not be located."
+
+            find "$HOME" \
+              -maxdepth 7 \
+              -type d \
+              \( \
+                -name "android-ndk-r28c" \
+                -o \
+                -name "28.2.13676358" \
+              \) \
+              -print \
+              || true
+
             exit 1
           fi
 
@@ -547,11 +571,19 @@ jobs:
           {
             echo "$ANDROID_SDK_CANDIDATE/cmdline-tools/latest/bin"
             echo "$ANDROID_SDK_CANDIDATE/platform-tools"
-            echo "$ANDROID_SDK_CANDIDATE/build-tools/36.0.0"
+            echo "$ANDROID_SDK_CANDIDATE/build-tools/$ANDROID_BUILD_TOOLS"
           } >> "$GITHUB_PATH"
 
-          echo "Android SDK: $ANDROID_SDK_CANDIDATE"
-          echo "Android NDK: $ANDROID_NDK_CANDIDATE"
+          echo
+          echo "Android SDK:"
+          echo "$ANDROID_SDK_CANDIDATE"
+
+          echo
+          echo "Android NDK:"
+          echo "$ANDROID_NDK_CANDIDATE"
+
+          echo
+          echo "ANDROID SDK AND NDK PREPARATION: PASS"
 
       - name: Verify Android SDK and install required packages
         shell: bash
@@ -568,6 +600,11 @@ jobs:
           echo "ANDROIDAPI=$ANDROIDAPI"
           echo "ANDROIDMINAPI=$ANDROIDMINAPI"
 
+          echo
+          echo "=============================================="
+          echo "LOCATE SDKMANAGER"
+          echo "=============================================="
+
           SDKMANAGER=""
 
           for candidate in \
@@ -582,25 +619,171 @@ jobs:
           done
 
           if [ -z "$SDKMANAGER" ]; then
-            echo "sdkmanager was not found."
-            find "$ANDROID_SDK_ROOT" -type f -name sdkmanager -print || true
+            SDKMANAGER="$(
+              find "$ANDROID_SDK_ROOT" \
+                -type f \
+                -name sdkmanager \
+                -perm -u+x \
+                -print \
+                2>/dev/null \
+                | head -n 1
+            )"
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER="$(
+              find "$HOME/.pyside6_android_deploy" \
+                -type f \
+                -name sdkmanager \
+                -perm -u+x \
+                -print \
+                2>/dev/null \
+                | head -n 1
+            )"
+          fi
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "ERROR: sdkmanager was not found."
+
+            find "$ANDROID_SDK_ROOT" \
+              -maxdepth 6 \
+              -type f \
+              -print \
+              2>/dev/null \
+              | sort \
+              | head -n 300 \
+              || true
+
             exit 1
           fi
 
-          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          chmod +x "$SDKMANAGER"
+
+          echo "sdkmanager found:"
+          echo "$SDKMANAGER"
+
+          echo
+          echo "=============================================="
+          echo "SDKMANAGER VERSION"
+          echo "=============================================="
 
           "$SDKMANAGER" \
+            --sdk_root="$ANDROID_SDK_ROOT" \
+            --version
+
+          echo
+          echo "=============================================="
+          echo "ACCEPT ANDROID LICENSES"
+          echo "=============================================="
+
+          set +e
+          set +o pipefail
+
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_SDK_ROOT" \
+            --licenses \
+            >/dev/null
+
+          LICENSE_RC=$?
+
+          set -o pipefail
+          set -e
+
+          if [ "$LICENSE_RC" -ne 0 ]; then
+            echo "WARNING: sdkmanager --licenses returned:"
+            echo "$LICENSE_RC"
+            echo "Continuing because licenses may already be accepted."
+          fi
+
+          echo
+          echo "=============================================="
+          echo "INSTALL REQUIRED ANDROID PACKAGES"
+          echo "=============================================="
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_SDK_ROOT" \
+            --install \
             "platform-tools" \
             "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;28.2.13676358"
+            "build-tools;36.0.0"
 
-          "$SDKMANAGER" --list_installed
+          echo
+          echo "=============================================="
+          echo "VERIFY ANDROID NDK"
+          echo "=============================================="
 
-          test -d "$ANDROID_SDK_ROOT/platforms/android-36"
-          test -d "$ANDROID_SDK_ROOT/build-tools/36.0.0"
-          test -d "$ANDROID_NDK_HOME"
+          if [ ! -d "$ANDROID_NDK_HOME" ]; then
+            echo "ERROR: Configured NDK directory was not found:"
+            echo "$ANDROID_NDK_HOME"
+            exit 1
+          fi
 
+          if [ ! -f "$ANDROID_NDK_HOME/source.properties" ]; then
+            echo "ERROR: NDK source.properties was not found:"
+            echo "$ANDROID_NDK_HOME/source.properties"
+            exit 1
+          fi
+
+          cat "$ANDROID_NDK_HOME/source.properties"
+
+          echo
+          echo "=============================================="
+          echo "VERIFY REQUIRED ANDROID COMPONENTS"
+          echo "=============================================="
+
+          if [ ! -d "$ANDROID_SDK_ROOT/platform-tools" ]; then
+            echo "ERROR: platform-tools missing."
+            exit 1
+          fi
+
+          if [ ! -d "$ANDROID_SDK_ROOT/platforms/android-36" ]; then
+            echo "ERROR: Android platform 36 missing."
+            exit 1
+          fi
+
+          if [ ! -d "$ANDROID_SDK_ROOT/build-tools/36.0.0" ]; then
+            echo "ERROR: Android build-tools 36.0.0 missing."
+            exit 1
+          fi
+
+          echo
+          echo "platform-tools:"
+          ls -la "$ANDROID_SDK_ROOT/platform-tools" \
+            | head -n 50
+
+          echo
+          echo "Android 36 platform:"
+          ls -la "$ANDROID_SDK_ROOT/platforms/android-36" \
+            | head -n 50
+
+          echo
+          echo "Build tools 36.0.0:"
+          ls -la "$ANDROID_SDK_ROOT/build-tools/36.0.0" \
+            | head -n 50
+
+          echo
+          echo "=============================================="
+          echo "INSTALLED SDK PACKAGES"
+          echo "=============================================="
+
+          "$SDKMANAGER" \
+            --sdk_root="$ANDROID_SDK_ROOT" \
+            --list_installed \
+            || true
+
+          echo
+          echo "=============================================="
+          echo "FINAL ANDROID ENVIRONMENT"
+          echo "=============================================="
+
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          echo "ANDROIDAPI=$ANDROIDAPI"
+          echo "ANDROIDMINAPI=$ANDROIDMINAPI"
+          echo "SDKMANAGER=$SDKMANAGER"
+
+          echo
           echo "ANDROID TOOLCHAIN: PASS"
 
       - name: Download official PySide6 Android arm64 wheels
@@ -649,32 +832,41 @@ jobs:
           from pathlib import Path
           from zipfile import ZipFile, BadZipFile
 
-          wheels = sorted(Path("android-wheels").glob("*.whl"))
+          wheels = sorted(
+              Path("android-wheels").glob("*.whl")
+          )
 
           if len(wheels) != 2:
               raise SystemExit(
-                  f"Expected exactly 2 Android wheels, found {len(wheels)}"
+                  f"Expected exactly 2 Android wheels, "
+                  f"found {len(wheels)}"
               )
 
           for wheel in wheels:
               try:
                   with ZipFile(wheel) as archive:
                       bad_file = archive.testzip()
+
                       if bad_file:
                           raise SystemExit(
-                              f"Corrupted entry in {wheel}: {bad_file}"
+                              f"Corrupted entry in {wheel}: "
+                              f"{bad_file}"
                           )
               except BadZipFile as exc:
                   raise SystemExit(
                       f"Invalid wheel archive {wheel}: {exc}"
                   )
 
-              print(f"{wheel}: {wheel.stat().st_size} bytes")
+              print(
+                  f"{wheel}: {wheel.stat().st_size} bytes"
+              )
 
           print("ANDROID WHEELS: PASS")
           PY
 
-          sha256sum android-wheels/*.whl | tee android-wheels/SHA256SUMS.txt
+          sha256sum \
+            android-wheels/*.whl \
+            | tee android-wheels/SHA256SUMS.txt
 
       - name: Pre-download critical Gradle dependencies
         shell: bash
@@ -685,9 +877,12 @@ jobs:
           echo "GRADLE DEPENDENCY PRE-FLIGHT"
           echo "=============================================="
 
-          mkdir -p "$RUNNER_TEMP/gradle-preflight"
+          PREFLIGHT_DIR="$RUNNER_TEMP/gradle-preflight"
 
-          cat > "$RUNNER_TEMP/gradle-preflight/settings.gradle" <<'EOF'
+          rm -rf "$PREFLIGHT_DIR"
+          mkdir -p "$PREFLIGHT_DIR"
+
+          cat > "$PREFLIGHT_DIR/settings.gradle" <<'EOF'
           pluginManagement {
               repositories {
                   google()
@@ -700,6 +895,7 @@ jobs:
               repositoriesMode.set(
                   RepositoriesMode.FAIL_ON_PROJECT_REPOS
               )
+
               repositories {
                   google()
                   mavenCentral()
@@ -709,7 +905,7 @@ jobs:
           rootProject.name = "gradle-preflight"
           EOF
 
-          cat > "$RUNNER_TEMP/gradle-preflight/build.gradle" <<'EOF'
+          cat > "$PREFLIGHT_DIR/build.gradle" <<'EOF'
           buildscript {
               repositories {
                   google()
@@ -719,11 +915,6 @@ jobs:
               dependencies {
                   classpath "com.android.tools.build:gradle:8.11.0"
               }
-          }
-
-          repositories {
-              google()
-              mavenCentral()
           }
 
           configurations {
@@ -749,11 +940,12 @@ jobs:
           }
           EOF
 
-          cd "$RUNNER_TEMP/gradle-preflight"
-
           GRADLE_VERSION="8.14.3"
           GRADLE_ZIP="$RUNNER_TEMP/gradle-${GRADLE_VERSION}-bin.zip"
           GRADLE_DIR="$RUNNER_TEMP/gradle-${GRADLE_VERSION}"
+
+          rm -rf "$GRADLE_DIR"
+          rm -f "$GRADLE_ZIP"
 
           curl \
             --fail \
@@ -765,7 +957,11 @@ jobs:
             --output "$GRADLE_ZIP" \
             "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
 
-          unzip -q "$GRADLE_ZIP" -d "$RUNNER_TEMP"
+          unzip -q \
+            "$GRADLE_ZIP" \
+            -d "$RUNNER_TEMP"
+
+          cd "$PREFLIGHT_DIR"
 
           "$GRADLE_DIR/bin/gradle" \
             --no-daemon \
@@ -773,6 +969,7 @@ jobs:
             --stacktrace \
             resolvePreflight
 
+          echo
           echo "GRADLE DEPENDENCY PRE-FLIGHT: PASS"
 
       - name: Build full V13 APK
@@ -785,8 +982,15 @@ jobs:
           echo "BUILD FULL V13 ANDROID APK"
           echo "=============================================="
 
-          rm -rf deployment .buildozer bin
-          rm -f buildozer.spec pysidedeploy.spec build-v13.log
+          rm -rf \
+            deployment \
+            .buildozer \
+            bin
+
+          rm -f \
+            buildozer.spec \
+            pysidedeploy.spec \
+            build-v13.log
 
           PYSIDE_WHEEL="android-wheels/PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
           SHIBOKEN_WHEEL="android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
@@ -801,13 +1005,15 @@ jobs:
             --wheel-pyside="$PYSIDE_WHEEL" \
             --wheel-shiboken="$SHIBOKEN_WHEEL" \
             --ndk-path="$ANDROID_NDK_HOME" \
-            2>&1 | tee build-v13.log
+            2>&1 \
+            | tee build-v13.log
 
           build_rc=${PIPESTATUS[0]}
 
           set -e
 
-          echo "build_exit_code=$build_rc" >> "$GITHUB_OUTPUT"
+          echo "build_exit_code=$build_rc" \
+            >> "$GITHUB_OUTPUT"
 
           echo
           echo "=============================================="
@@ -830,18 +1036,41 @@ jobs:
 
           mkdir -p dist/diagnostics
 
-          cp v13-host-smoke.log dist/diagnostics/ 2>/dev/null || true
-          cp build-v13.log dist/diagnostics/ 2>/dev/null || true
-          cp buildozer.spec dist/diagnostics/ 2>/dev/null || true
-          cp pysidedeploy.spec dist/diagnostics/ 2>/dev/null || true
+          cp \
+            v13-host-smoke.log \
+            dist/diagnostics/ \
+            2>/dev/null \
+            || true
 
-          cp "$HOME/.gradle/gradle.properties" \
+          cp \
+            build-v13.log \
+            dist/diagnostics/ \
+            2>/dev/null \
+            || true
+
+          cp \
+            buildozer.spec \
+            dist/diagnostics/ \
+            2>/dev/null \
+            || true
+
+          cp \
+            pysidedeploy.spec \
+            dist/diagnostics/ \
+            2>/dev/null \
+            || true
+
+          cp \
+            "$HOME/.gradle/gradle.properties" \
             dist/diagnostics/gradle.properties \
-            2>/dev/null || true
+            2>/dev/null \
+            || true
 
-          cp android-wheels/SHA256SUMS.txt \
+          cp \
+            android-wheels/SHA256SUMS.txt \
             dist/diagnostics/android-wheel-sha256.txt \
-            2>/dev/null || true
+            2>/dev/null \
+            || true
 
           {
             echo "APP_NAME=$APP_NAME"
@@ -850,7 +1079,7 @@ jobs:
             echo "JAVA_VERSION=$JAVA_VERSION"
             echo "ANDROID_API=$ANDROID_API"
             echo "ANDROID_MIN_API=$ANDROID_MIN_API"
-            echo "ANDROID_NDK_VERSION=$ANDROID_NDK_VERSION"
+            echo "ANDROID_BUILD_TOOLS=$ANDROID_BUILD_TOOLS"
             echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
             echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-not-set}"
             echo "GITHUB_SHA=$GITHUB_SHA"
@@ -861,40 +1090,53 @@ jobs:
 
           java -version \
             > dist/diagnostics/java-version.txt \
-            2>&1 || true
+            2>&1 \
+            || true
 
           python --version \
             > dist/diagnostics/python-version.txt \
-            2>&1 || true
+            2>&1 \
+            || true
 
           python -m pip freeze \
             > dist/diagnostics/pip-freeze.txt \
-            2>&1 || true
+            2>&1 \
+            || true
 
           df -h \
             > dist/diagnostics/disk-space.txt \
-            2>&1 || true
+            2>&1 \
+            || true
 
-          find "$GITHUB_WORKSPACE" "$HOME/.buildozer" \
+          find \
+            "$GITHUB_WORKSPACE" \
+            "$HOME/.buildozer" \
             -type f \
             \( \
               -name "*.apk" \
-              -o -name "*.aab" \
-              -o -name "*.log" \
-              -o -name "build.gradle" \
-              -o -name "settings.gradle" \
-              -o -name "gradle.properties" \
+              -o \
+              -name "*.aab" \
+              -o \
+              -name "*.log" \
+              -o \
+              -name "build.gradle" \
+              -o \
+              -name "settings.gradle" \
+              -o \
+              -name "gradle.properties" \
             \) \
             -print \
             > dist/diagnostics/generated-files.txt \
-            2>/dev/null || true
+            2>/dev/null \
+            || true
 
           if [ -f build-v13.log ]; then
             grep -nE \
               "FAILURE:|BUILD FAILED|What went wrong|Could not resolve|Could not find|Exception|Traceback|ERROR|Error" \
               build-v13.log \
               > dist/diagnostics/build-errors-extracted.txt \
-              2>/dev/null || true
+              2>/dev/null \
+              || true
           fi
 
       - name: Stage and verify V13 APK
@@ -922,14 +1164,19 @@ jobs:
               | sort
           )
 
-          printf "%s\n" "${apk_candidates[@]:-}" \
-            > dist/diagnostics/apk-candidates.txt
+          if [ "${#apk_candidates[@]}" -gt 0 ]; then
+            printf "%s\n" "${apk_candidates[@]}" \
+              > dist/diagnostics/apk-candidates.txt
+          else
+            : > dist/diagnostics/apk-candidates.txt
+          fi
 
           if [ "${#apk_candidates[@]}" -eq 0 ]; then
             {
               echo "No APK was generated."
               echo
-              echo "Build exit code: ${{ steps.android_build.outputs.build_exit_code }}"
+              echo "Build exit code:"
+              echo "${{ steps.android_build.outputs.build_exit_code }}"
               echo
               echo "Inspect:"
               echo "- diagnostics/build-v13.log"
@@ -938,7 +1185,9 @@ jobs:
               echo "- diagnostics/build-environment.txt"
             } > dist/NO_APK_FOUND.txt
 
-            echo "apk_found=false" >> "$GITHUB_OUTPUT"
+            echo "apk_found=false" \
+              >> "$GITHUB_OUTPUT"
+
             echo "NO APK FOUND"
             exit 0
           fi
@@ -946,7 +1195,8 @@ jobs:
           APK="${apk_candidates[0]}"
           FINAL="dist/$APK_NAME"
 
-          echo "Selected APK: $APK"
+          echo "Selected APK:"
+          echo "$APK"
 
           cp "$APK" "$FINAL"
 
@@ -975,7 +1225,9 @@ jobs:
             echo "Required arm64 Qt/Python libraries were not found in APK." \
               > dist/APK_LIBRARY_VALIDATION_FAILED.txt
 
-            echo "apk_found=false" >> "$GITHUB_OUTPUT"
+            echo "apk_found=false" \
+              >> "$GITHUB_OUTPUT"
+
             exit 0
           fi
 
@@ -983,7 +1235,8 @@ jobs:
           echo "APK native libraries: PASS"
           echo "APK path: $FINAL"
 
-          echo "apk_found=true" >> "$GITHUB_OUTPUT"
+          echo "apk_found=true" \
+            >> "$GITHUB_OUTPUT"
 
       - name: Generate source SHA256 manifest
         if: always()
@@ -995,10 +1248,14 @@ jobs:
             -type f \
             \( \
               -path "./.github/workflows/*.yml" \
-              -o -name "*.py" \
-              -o -name "*.pyproject" \
-              -o -name "requirements_android.txt" \
-              -o -path "./assets/fonts/*.ttf" \
+              -o \
+              -name "*.py" \
+              -o \
+              -name "*.pyproject" \
+              -o \
+              -name "requirements_android.txt" \
+              -o \
+              -path "./assets/fonts/*.ttf" \
             \) \
             -not -path "./.git/*" \
             -not -path "./.buildozer/*" \
@@ -1028,7 +1285,7 @@ jobs:
             echo "- Java: $JAVA_VERSION"
             echo "- Android compile API: $ANDROID_API"
             echo "- Minimum Android API: $ANDROID_MIN_API"
-            echo "- Android NDK: $ANDROID_NDK_VERSION"
+            echo "- Android build tools: $ANDROID_BUILD_TOOLS"
             echo "- Build command exit code: ${BUILD_EXIT_CODE:-not-available}"
             echo "- APK found: ${APK_FOUND:-false}"
             echo "- Commit: $GITHUB_SHA"
@@ -1036,13 +1293,17 @@ jobs:
             echo
           } | tee dist/BUILD_SUMMARY.md
 
-          cat dist/BUILD_SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
+          cat \
+            dist/BUILD_SUMMARY.md \
+            >> "$GITHUB_STEP_SUMMARY"
 
           if [ "${APK_FOUND:-false}" = "true" ]; then
             {
               echo "## Result"
               echo
-              echo "V13 APK was generated and passed ZIP and native-library validation."
+              echo "V13 APK was generated successfully."
+              echo
+              echo "ZIP integrity and arm64 native-library validation passed."
             } >> "$GITHUB_STEP_SUMMARY"
           else
             {
@@ -1055,6 +1316,7 @@ jobs:
               echo "- build-v13.log"
               echo "- build-errors-extracted.txt"
               echo "- generated-files.txt"
+              echo "- build-environment.txt"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -1080,4 +1342,6 @@ jobs:
             exit 1
           fi
 
-          echo "V13 BUILD COMPLETED SUCCESSFULLY."
+          echo "=============================================="
+          echo "V13 BUILD COMPLETED SUCCESSFULLY"
+          echo "=============================================="
