@@ -1,4 +1,4 @@
-name: Build Android V12 Full Application arm64
+name: Build Android V13 Full Application arm64
 
 on:
   workflow_dispatch:
@@ -6,19 +6,72 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: gestiune-iepuri-rm-v13-android-arm64
+  cancel-in-progress: false
+
 jobs:
   build-android:
+    name: Build V13 arm64 APK
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 240
 
     env:
+      APP_NAME: GestiuneIepuriRMV13
+      APK_NAME: Gestiune-Iepuri-RM-V13-arm64-debug.apk
+
+      PYSIDE_VERSION: "6.12.0"
+      PYTHON_VERSION: "3.12"
+      JAVA_VERSION: "21"
+
+      ANDROID_API: "36"
+      ANDROID_MIN_API: "28"
+      ANDROID_NDK_VERSION: "28.2.13676358"
+
       DISABLE_SQLALCHEMY_CEXT: "1"
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+      PIP_NO_INPUT: "1"
+
+      PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: "0"
+
+      GRADLE_OPTS: >-
+        -Djava.net.preferIPv4Stack=true
+        -Djava.net.preferIPv6Addresses=false
+        -Dorg.gradle.daemon=false
+        -Dorg.gradle.parallel=false
+        -Dorg.gradle.workers.max=2
+        -Dorg.gradle.internal.http.connectionTimeout=120000
+        -Dorg.gradle.internal.http.socketTimeout=120000
+        -Dorg.gradle.internal.repository.max.retries=5
+        -Dorg.gradle.internal.repository.initial.backoff=2000
+        -Xmx4g
+        -XX:MaxMetaspaceSize=1g
+        -Dfile.encoding=UTF-8
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Display runner information
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "=============================================="
+          echo "V13 ANDROID BUILD - RUNNER INFORMATION"
+          echo "=============================================="
+          echo "Repository: $GITHUB_REPOSITORY"
+          echo "Commit:     $GITHUB_SHA"
+          echo "Runner OS:  $RUNNER_OS"
+          echo "Workspace:  $GITHUB_WORKSPACE"
+          echo "Architecture:"
+          uname -m
+          echo
+          uname -a
+
       - name: Install Linux prerequisites
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -27,10 +80,13 @@ jobs:
           sudo apt-get install -y \
             git \
             curl \
+            wget \
             zip \
             unzip \
             file \
             jq \
+            ca-certificates \
+            openssl \
             openjdk-21-jdk \
             autoconf \
             automake \
@@ -44,6 +100,13 @@ jobs:
             ninja-build \
             zlib1g-dev \
             pkg-config \
+            libffi-dev \
+            libssl-dev \
+            libsqlite3-dev \
+            libbz2-dev \
+            liblzma-dev \
+            libreadline-dev \
+            libncurses-dev \
             libegl1 \
             libgl1 \
             libopengl0 \
@@ -52,34 +115,162 @@ jobs:
             libxcb-cursor0 \
             libxcb-xinerama0
 
-          echo ""
-          echo "===== JAVA ====="
-          java -version
+          sudo update-ca-certificates
 
-          echo ""
-          echo "===== CMAKE ====="
-          cmake --version
+          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/java-21-openjdk-amd64/bin" >> "$GITHUB_PATH"
 
-          echo ""
-          echo "===== NINJA ====="
-          ninja --version
-
-      - name: Configure Python 3.12
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements_android.txt
 
-      - name: Install host and deployment dependencies
+      - name: Verify Java and Python
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "INSTALL HOST DEPENDENCIES"
-          echo "======================================"
+          echo "=============================================="
+          echo "JAVA"
+          echo "=============================================="
+          java -version
+          javac -version
 
-          python -m pip install --upgrade \
+          echo
+          echo "JAVA_HOME=$JAVA_HOME"
+
+          echo
+          echo "=============================================="
+          echo "PYTHON"
+          echo "=============================================="
+          python --version
+          python -c "import sys; print(sys.executable); print(sys.version)"
+
+          echo
+          echo "=============================================="
+          echo "SYSTEM STORAGE"
+          echo "=============================================="
+          df -h
+
+      - name: Clean previous Android and Gradle state
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "Removing project-local previous build state..."
+
+          rm -rf \
+            deployment \
+            .buildozer \
+            bin \
+            dist \
+            android-wheels \
+            android-sdk-download \
+            "$HOME/.buildozer"
+
+          rm -f \
+            buildozer.spec \
+            pysidedeploy.spec \
+            build-v13.log \
+            v13-host-smoke.log
+
+          echo "Removing potentially incomplete Gradle metadata..."
+
+          rm -rf "$HOME/.gradle/caches/modules-2/metadata-*"
+          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/com.android.tools.build"
+          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/org.jetbrains.kotlin"
+          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/org.apache.commons"
+          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/org.ow2.asm"
+          rm -rf "$HOME/.gradle/caches/modules-2/files-2.1/commons-io"
+
+          mkdir -p dist
+          mkdir -p android-wheels
+          mkdir -p "$HOME/.gradle"
+
+      - name: Configure Gradle network settings
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          cat > "$HOME/.gradle/gradle.properties" <<'EOF'
+          org.gradle.daemon=false
+          org.gradle.parallel=false
+          org.gradle.workers.max=2
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false
+          systemProp.java.net.preferIPv4Stack=true
+          systemProp.java.net.preferIPv6Addresses=false
+          systemProp.org.gradle.internal.http.connectionTimeout=120000
+          systemProp.org.gradle.internal.http.socketTimeout=120000
+          systemProp.org.gradle.internal.repository.max.retries=5
+          systemProp.org.gradle.internal.repository.initial.backoff=2000
+          android.useAndroidX=true
+          android.enableJetifier=true
+          EOF
+
+          echo "=============================================="
+          echo "GRADLE PROPERTIES"
+          echo "=============================================="
+          cat "$HOME/.gradle/gradle.properties"
+
+      - name: Test Maven and Google repository access
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          test_url() {
+            local url="$1"
+            local label="$2"
+
+            echo
+            echo "Testing: $label"
+            echo "URL: $url"
+
+            curl \
+              --fail \
+              --silent \
+              --show-error \
+              --location \
+              --retry 5 \
+              --retry-delay 3 \
+              --retry-all-errors \
+              --connect-timeout 30 \
+              --max-time 180 \
+              --head \
+              "$url"
+          }
+
+          echo "=============================================="
+          echo "REPOSITORY CONNECTIVITY TEST"
+          echo "=============================================="
+
+          test_url \
+            "https://repo.maven.apache.org/maven2/org/jetbrains/kotlin/kotlin-stdlib/2.1.20/kotlin-stdlib-2.1.20.pom" \
+            "Maven Central - Kotlin stdlib 2.1.20"
+
+          test_url \
+            "https://repo.maven.apache.org/maven2/commons-io/commons-io/2.16.1/commons-io-2.16.1.pom" \
+            "Maven Central - Commons IO 2.16.1"
+
+          test_url \
+            "https://repo.maven.apache.org/maven2/org/ow2/asm/asm/9.7.1/asm-9.7.1.pom" \
+            "Maven Central - ASM 9.7.1"
+
+          test_url \
+            "https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle/8.11.0/gradle-8.11.0.pom" \
+            "Google Maven - Android Gradle Plugin 8.11.0"
+
+          echo
+          echo "REPOSITORY CONNECTIVITY: PASS"
+
+      - name: Install host and deployment dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python -m pip install \
+            --upgrade \
             pip \
             setuptools \
             wheel \
@@ -89,17 +280,17 @@ jobs:
             jinja2
 
           python -m pip install \
+            --retries 5 \
+            --timeout 120 \
             -r requirements_android.txt
 
-          echo ""
-          echo "===== PYSIDE6 ANDROID DEPLOY ====="
+          echo "=============================================="
+          echo "INSTALLED VERSIONS"
+          echo "=============================================="
 
           command -v pyside6-android-deploy
 
-          echo ""
-          echo "===== INSTALLED VERSIONS ====="
-
-          python - <<'PYEOF'
+          python - <<'PY'
           import sys
           import PySide6
           import sqlalchemy
@@ -107,794 +298,786 @@ jobs:
           import reportlab
 
           print("Python:", sys.version)
+          print("Python executable:", sys.executable)
           print("PySide6:", PySide6.__version__)
           print("SQLAlchemy:", sqlalchemy.__version__)
           print("openpyxl:", openpyxl.__version__)
-          print("ReportLab:", reportlab.Version)
+          print("reportlab:", reportlab.Version)
 
-          print("")
+          expected = "6.12.0"
+          if PySide6.__version__ != expected:
+              raise SystemExit(
+                  f"Incorrect PySide6 version: "
+                  f"{PySide6.__version__}; expected {expected}"
+              )
+
           print("HOST DEPENDENCIES: PASS")
-          PYEOF
+          PY
 
-      - name: Normalize all Python files to UTF-8 without BOM
-        run: |
-          set -euo pipefail
-
-          echo "======================================"
-          echo "NORMALIZE PYTHON SOURCE ENCODING"
-          echo "======================================"
-
-          python - <<'PYEOF'
-          from pathlib import Path
-
-          files = [
-              Path("main.py"),
-              Path("app_runtime.py"),
-          ]
-
-          files.extend(
-              sorted(
-                  Path("backend").rglob("*.py")
-              )
-          )
-
-          files.extend(
-              sorted(
-                  Path("ui_mobile").rglob("*.py")
-              )
-          )
-
-          converted = []
-
-          for path in files:
-              raw = path.read_bytes()
-
-              had_bom = raw.startswith(
-                  b"\xef\xbb\xbf"
-              )
-
-              text = raw.decode(
-                  "utf-8-sig"
-              )
-
-              path.write_text(
-                  text,
-                  encoding="utf-8",
-                  newline="\n",
-              )
-
-              if had_bom:
-                  converted.append(
-                      str(path)
-                  )
-
-          print("")
-          print(
-              "Python files processed:",
-              len(files),
-          )
-
-          print(
-              "Files with BOM removed:",
-              len(converted),
-          )
-
-          for path in converted:
-              print(
-                  "BOM REMOVED:",
-                  path,
-              )
-
-          remaining_bom = []
-
-          for path in files:
-              raw = path.read_bytes()
-
-              if raw.startswith(
-                  b"\xef\xbb\xbf"
-              ):
-                  remaining_bom.append(
-                      str(path)
-                  )
-
-          if remaining_bom:
-              print("")
-              print(
-                  "ERROR: BOM still present:"
-              )
-
-              for path in remaining_bom:
-                  print(path)
-
-              raise SystemExit(1)
-
-          print("")
-          print(
-              "UTF-8 WITHOUT BOM VALIDATION: PASS"
-          )
-          PYEOF
+          python -m pip check
 
       - name: Validate complete source tree
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "V12 COMPLETE SOURCE VALIDATION"
-          echo "======================================"
+          echo "=============================================="
+          echo "SOURCE TREE VALIDATION"
+          echo "=============================================="
 
           test -f main.py
           test -f app_runtime.py
           test -f requirements_android.txt
           test -f GestiuneIepuriRMV12.pyproject
-
+          test -f assets/fonts/DejaVuSans.ttf
+          test -f assets/fonts/DejaVuSans-Bold.ttf
           test -d backend
           test -d ui_mobile
-          test -d assets
-          test -d assets/fonts
 
-          test -f backend/__init__.py
-          test -f backend/database/__init__.py
-          test -f backend/core/__init__.py
-          test -f backend/services/__init__.py
-          test -f backend/reproduction/__init__.py
-          test -f backend/health/__init__.py
-          test -f backend/genetics/__init__.py
-          test -f backend/breeding/__init__.py
-          test -f backend/import_export/__init__.py
-          test -f backend/export/__init__.py
-          test -f backend/audit/__init__.py
+          python -m json.tool GestiuneIepuriRMV12.pyproject >/dev/null
 
-          test -f ui_mobile/__init__.py
-
-          test -f \
-            assets/fonts/DejaVuSans.ttf
-
-          test -f \
-            assets/fonts/DejaVuSans-Bold.ttf
-
-          echo ""
-          echo "Required project structure: PASS"
-
-          python -m compileall -q \
+          python -m compileall \
+            -q \
             main.py \
             app_runtime.py \
             backend \
             ui_mobile
 
-          echo "Python compileall: PASS"
-
-          python -m json.tool \
-            GestiuneIepuriRMV12.pyproject \
-            > /dev/null
-
-          echo "Deployment project JSON: PASS"
-
-      - name: Validate every Python file with AST
-        run: |
-          set -euo pipefail
-
-          echo "======================================"
-          echo "PYTHON AST VALIDATION"
-          echo "======================================"
-
-          python - <<'PYEOF'
+          python - <<'PY'
           import ast
+          import json
           from pathlib import Path
 
-          files = [
+          required_files = [
               Path("main.py"),
               Path("app_runtime.py"),
+              Path("requirements_android.txt"),
+              Path("GestiuneIepuriRMV12.pyproject"),
+              Path("assets/fonts/DejaVuSans.ttf"),
+              Path("assets/fonts/DejaVuSans-Bold.ttf"),
           ]
 
-          files.extend(
-              sorted(
-                  Path("backend").rglob("*.py")
-              )
-          )
+          missing = [str(path) for path in required_files if not path.is_file()]
 
-          files.extend(
-              sorted(
-                  Path("ui_mobile").rglob("*.py")
-              )
-          )
-
-          failures = []
-
-          for path in files:
-              try:
-                  source = path.read_text(
-                      encoding="utf-8"
-                  )
-
-                  ast.parse(
-                      source,
-                      filename=str(path),
-                  )
-
-                  print(
-                      "PASS:",
-                      path,
-                  )
-
-              except Exception as error:
-                  failures.append(
-                      (
-                          str(path),
-                          repr(error),
-                      )
-                  )
-
-                  print(
-                      "FAIL:",
-                      path,
-                      "=>",
-                      repr(error),
-                  )
-
-          print("")
-          print(
-              "Files checked:",
-              len(files),
-          )
-
-          if failures:
-              print("")
-              print(
-                  "======================================"
-              )
-              print(
-                  "AST VALIDATION FAILURES"
-              )
-              print(
-                  "======================================"
+          if missing:
+              raise SystemExit(
+                  "Missing required files:\n" + "\n".join(missing)
               )
 
-              for path, error in failures:
-                  print(
-                      path,
-                      "=>",
-                      error,
-                  )
+          python_files = [
+              Path("main.py"),
+              Path("app_runtime.py"),
+              *sorted(Path("backend").rglob("*.py")),
+              *sorted(Path("ui_mobile").rglob("*.py")),
+          ]
 
-              raise SystemExit(1)
+          if not python_files:
+              raise SystemExit("No Python source files were found.")
 
-          print("")
-          print(
-              "ALL PYTHON FILES: AST PASS"
-          )
-          PYEOF
+          syntax_errors = []
+          startup_errors = []
 
-      - name: Verify no BOM remains anywhere
-        run: |
-          set -euo pipefail
-
-          echo "======================================"
-          echo "FINAL BOM CHECK"
-          echo "======================================"
-
-          python - <<'PYEOF'
-          from pathlib import Path
-
-          files = []
-
-          files.extend(
-              sorted(
-                  Path(".").rglob("*.py")
-              )
-          )
-
-          ignored_parts = {
-              ".git",
-              ".buildozer",
-              "deployment",
-              "android-wheels",
+          startup_files = {
+              "main.py",
+              "app_runtime.py",
+              "main_window.py",
           }
 
-          files = [
-              path
-              for path in files
-              if not any(
-                  part in ignored_parts
-                  for part in path.parts
-              )
-          ]
-
-          failures = []
-
-          for path in files:
-              raw = path.read_bytes()
-
-              if raw.startswith(
-                  b"\xef\xbb\xbf"
-              ):
-                  failures.append(
-                      str(path)
-                  )
-
-          if failures:
-              print(
-                  "UTF-8 BOM detected:"
-              )
-
-              for path in failures:
-                  print(path)
-
-              raise SystemExit(1)
-
-          print(
-              "Files checked:",
-              len(files),
-          )
-
-          print(
-              "NO UTF-8 BOM REMAINS: PASS"
-          )
-          PYEOF
-
-      - name: Validate startup dependency boundary
-        run: |
-          set -euo pipefail
-
-          echo "======================================"
-          echo "STARTUP DEPENDENCY VALIDATION"
-          echo "======================================"
-
-          python - <<'PYEOF'
-          from pathlib import Path
-
-          startup_files = [
-              Path("main.py"),
-              Path("app_runtime.py"),
-              Path(
-                  "ui_mobile/main_window.py"
-              ),
-          ]
-
-          forbidden = (
+          forbidden_startup_dependencies = (
               "reportlab",
               "openpyxl",
               "jnius",
               "PythonActivity",
           )
 
-          problems = []
-
-          for path in startup_files:
+          for path in python_files:
               source = path.read_text(
-                  encoding="utf-8"
+                  encoding="utf-8-sig",
+                  errors="strict",
               )
 
-              for dependency in forbidden:
-                  if dependency in source:
-                      problems.append(
-                          "{}: forbidden startup "
-                          "dependency {}".format(
-                              path,
-                              dependency,
+              try:
+                  ast.parse(source, filename=str(path))
+              except SyntaxError as exc:
+                  syntax_errors.append(
+                      f"{path}:{exc.lineno}: {exc.msg}"
+                  )
+
+              if path.name in startup_files:
+                  for dependency in forbidden_startup_dependencies:
+                      if dependency in source:
+                          startup_errors.append(
+                              f"{path}: forbidden startup dependency "
+                              f"{dependency}"
                           )
-                      )
 
-          if problems:
-              print("")
-              print(
-                  "STARTUP DEPENDENCY PROBLEMS:"
+          if syntax_errors:
+              raise SystemExit(
+                  "Python syntax validation failed:\n"
+                  + "\n".join(syntax_errors)
               )
 
-              for problem in problems:
-                  print(problem)
+          if startup_errors:
+              raise SystemExit(
+                  "Startup dependency validation failed:\n"
+                  + "\n".join(startup_errors)
+              )
 
-              raise SystemExit(1)
-
-          print(
-              "STARTUP DEPENDENCY "
-              "VALIDATION: PASS"
-          )
-          PYEOF
-
-      - name: Full application import validation
-        run: |
-          set -euo pipefail
-
-          echo "======================================"
-          echo "FULL APPLICATION IMPORT VALIDATION"
-          echo "======================================"
-
-          python - <<'PYEOF'
-          from backend.database.database import (
-              SessionLocal,
-              init_database,
+          project_data = json.loads(
+              Path("GestiuneIepuriRMV12.pyproject").read_text(
+                  encoding="utf-8-sig"
+              )
           )
 
-          from backend.database.models import (
-              FinancialRecord,
-              HealthRecord,
-              HerdEvent,
-              Rabbit,
-              ReproductionRecord,
-              WeightRecord,
-          )
-
-          from backend.services.rabbit_service import (
-              RabbitService,
-          )
-
-          from backend.reproduction.reproduction_manager import (
-              ReproductionManager,
-          )
-
-          from backend.health.health_manager import (
-              HealthManager,
-          )
-
-          from backend.breeding.breeding_engine import (
-              BreedingEngine,
-          )
-
-          from ui_mobile.main_window import (
-              MobileMainWindow,
-          )
-
-          print(
-              "Database imports: PASS"
-          )
-
-          print(
-              "Models imports: PASS"
-          )
-
-          print(
-              "Rabbit service import: PASS"
-          )
-
-          print(
-              "Reproduction manager import: PASS"
-          )
-
-          print(
-              "Health manager import: PASS"
-          )
-
-          print(
-              "Breeding engine import: PASS"
-          )
-
-          print(
-              "MobileMainWindow import: PASS"
-          )
-
-          print("")
-          print(
-              "FULL APPLICATION "
-              "IMPORT VALIDATION: PASS"
-          )
-          PYEOF
+          print("Python source files checked:", len(python_files))
+          print("Project configuration type:", type(project_data).__name__)
+          print("SOURCE VALIDATION: PASS")
+          PY
 
       - name: Full application host startup smoke test
+        shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
-
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "V12 FULL APPLICATION HOST SMOKE TEST"
-          echo "======================================"
-
-          rm -f \
-            v12-host-smoke.log
+          echo "=============================================="
+          echo "HOST STARTUP SMOKE TEST"
+          echo "=============================================="
 
           set +e
-
-          timeout 10s \
-            python main.py \
-            > v12-host-smoke.log \
-            2>&1
-
+          timeout 15s python main.py > v13-host-smoke.log 2>&1
           rc=$?
-
           set -e
 
-          echo ""
-          echo "===== HOST STARTUP LOG ====="
-
-          cat \
-            v12-host-smoke.log \
-            || true
-
-          echo ""
-          echo \
-            "Host startup exit code: $rc"
+          cat v13-host-smoke.log || true
 
           if grep -qE \
-            'Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError' \
-            v12-host-smoke.log; then
-
-            echo ""
-            echo \
-              "ERROR: Python startup error detected."
-
+            "Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError|Segmentation fault" \
+            v13-host-smoke.log
+          then
+            echo "HOST STARTUP SMOKE TEST: FAILED"
             exit 1
           fi
 
-          if [ "$rc" -ne 0 ] && \
-             [ "$rc" -ne 124 ]; then
-
-            echo ""
-            echo \
-              "Unexpected startup exit code: $rc"
-
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then
+            echo "Host application stopped with exit code $rc"
             exit "$rc"
           fi
 
-          echo ""
-          echo "======================================"
-          echo "FULL APPLICATION HOST STARTUP: PASS"
-          echo "======================================"
+          echo "HOST STARTUP SMOKE TEST: PASS"
 
       - name: Prepare Android SDK and NDK
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "PREPARE ANDROID SDK / NDK"
-          echo "======================================"
+          echo "=============================================="
+          echo "ANDROID SDK AND NDK PREPARATION"
+          echo "=============================================="
 
-          rm -rf \
-            "$RUNNER_TEMP/pyside-setup"
+          PYSIDE_SETUP_DIR="$RUNNER_TEMP/pyside-setup"
+
+          rm -rf "$PYSIDE_SETUP_DIR"
 
           git clone \
             --depth 1 \
             --branch 6.12 \
             https://code.qt.io/pyside/pyside-setup.git \
-            "$RUNNER_TEMP/pyside-setup"
+            "$PYSIDE_SETUP_DIR"
 
           python \
-            "$RUNNER_TEMP/pyside-setup/tools/cross_compile_android/main.py" \
+            "$PYSIDE_SETUP_DIR/tools/cross_compile_android/main.py" \
             --download-only \
             --skip-update \
             --auto-accept-license
 
-          echo ""
-          echo "ANDROID SDK / NDK: PASS"
+          echo "Searching for downloaded Android SDK..."
+
+          ANDROID_SDK_CANDIDATE=""
+
+          for candidate in \
+            "$HOME/.pyside6_android_deploy/android-sdk" \
+            "$HOME/Android/Sdk" \
+            "/usr/local/lib/android/sdk"
+          do
+            if [ -d "$candidate" ]; then
+              ANDROID_SDK_CANDIDATE="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$ANDROID_SDK_CANDIDATE" ]; then
+            echo "Android SDK could not be located."
+            find "$HOME" -maxdepth 4 -type d -name "android-sdk" -print || true
+            exit 1
+          fi
+
+          ANDROID_NDK_CANDIDATE=""
+
+          for candidate in \
+            "$HOME/.pyside6_android_deploy/android-ndk/android-ndk-r28c" \
+            "$HOME/.pyside6_android_deploy/android-ndk-r28c" \
+            "$ANDROID_SDK_CANDIDATE/ndk/$ANDROID_NDK_VERSION"
+          do
+            if [ -d "$candidate" ]; then
+              ANDROID_NDK_CANDIDATE="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$ANDROID_NDK_CANDIDATE" ]; then
+            echo "Android NDK r28c could not be located."
+            find "$HOME" -maxdepth 6 -type d \
+              \( -name "android-ndk-r28c" -o -name "$ANDROID_NDK_VERSION" \) \
+              -print || true
+            exit 1
+          fi
+
+          {
+            echo "ANDROID_HOME=$ANDROID_SDK_CANDIDATE"
+            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_CANDIDATE"
+            echo "ANDROIDSDK=$ANDROID_SDK_CANDIDATE"
+            echo "ANDROID_NDK_HOME=$ANDROID_NDK_CANDIDATE"
+            echo "ANDROIDNDK=$ANDROID_NDK_CANDIDATE"
+            echo "ANDROIDAPI=$ANDROID_API"
+            echo "ANDROIDMINAPI=$ANDROID_MIN_API"
+          } >> "$GITHUB_ENV"
+
+          {
+            echo "$ANDROID_SDK_CANDIDATE/cmdline-tools/latest/bin"
+            echo "$ANDROID_SDK_CANDIDATE/platform-tools"
+            echo "$ANDROID_SDK_CANDIDATE/build-tools/36.0.0"
+          } >> "$GITHUB_PATH"
+
+          echo "Android SDK: $ANDROID_SDK_CANDIDATE"
+          echo "Android NDK: $ANDROID_NDK_CANDIDATE"
+
+      - name: Verify Android SDK and install required packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          echo "=============================================="
+          echo "ANDROID TOOLCHAIN VERIFICATION"
+          echo "=============================================="
+
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
+          echo "ANDROIDAPI=$ANDROIDAPI"
+          echo "ANDROIDMINAPI=$ANDROIDMINAPI"
+
+          SDKMANAGER=""
+
+          for candidate in \
+            "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$ANDROID_SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$ANDROID_SDK_ROOT/tools/bin/sdkmanager"
+          do
+            if [ -x "$candidate" ]; then
+              SDKMANAGER="$candidate"
+              break
+            fi
+          done
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "sdkmanager was not found."
+            find "$ANDROID_SDK_ROOT" -type f -name sdkmanager -print || true
+            exit 1
+          fi
+
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+
+          "$SDKMANAGER" \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358"
+
+          "$SDKMANAGER" --list_installed
+
+          test -d "$ANDROID_SDK_ROOT/platforms/android-36"
+          test -d "$ANDROID_SDK_ROOT/build-tools/36.0.0"
+          test -d "$ANDROID_NDK_HOME"
+
+          echo "ANDROID TOOLCHAIN: PASS"
 
       - name: Download official PySide6 Android arm64 wheels
-        env:
-          PYSIDE_WHEEL_URL: https://download.qt.io/official_releases/QtForPython/pyside6/pyside6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl
-          SHIBOKEN_WHEEL_URL: https://download.qt.io/official_releases/QtForPython/shiboken6/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl
-
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "DOWNLOAD ANDROID ARM64 WHEELS"
-          echo "======================================"
+          echo "=============================================="
+          echo "DOWNLOAD PYSIDE6 ANDROID WHEELS"
+          echo "=============================================="
 
-          rm -rf android-wheels
           mkdir -p android-wheels
 
-          curl \
-            --fail \
-            --location \
-            --retry 4 \
-            --retry-all-errors \
-            --output \
-            android-wheels/PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl \
-            "$PYSIDE_WHEEL_URL"
+          PYSIDE_WHEEL="PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
+          SHIBOKEN_WHEEL="shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
+
+          PYSIDE_URL="https://download.qt.io/official_releases/QtForPython/pyside6/$PYSIDE_WHEEL"
+          SHIBOKEN_URL="https://download.qt.io/official_releases/QtForPython/shiboken6/$SHIBOKEN_WHEEL"
 
           curl \
             --fail \
             --location \
-            --retry 4 \
+            --retry 6 \
+            --retry-delay 5 \
             --retry-all-errors \
-            --output \
-            android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl \
-            "$SHIBOKEN_WHEEL_URL"
+            --connect-timeout 30 \
+            --max-time 900 \
+            --output "android-wheels/$PYSIDE_WHEEL" \
+            "$PYSIDE_URL"
 
-          test -s \
-            android-wheels/PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl
+          curl \
+            --fail \
+            --location \
+            --retry 6 \
+            --retry-delay 5 \
+            --retry-all-errors \
+            --connect-timeout 30 \
+            --max-time 900 \
+            --output "android-wheels/$SHIBOKEN_WHEEL" \
+            "$SHIBOKEN_URL"
 
-          test -s \
-            android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl
+          test -s "android-wheels/$PYSIDE_WHEEL"
+          test -s "android-wheels/$SHIBOKEN_WHEEL"
 
-          echo ""
-          echo \
-            "===== ANDROID WHEELS ====="
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile, BadZipFile
 
-          ls -lh \
-            android-wheels
+          wheels = sorted(Path("android-wheels").glob("*.whl"))
 
-      - name: Clean previous Android deployment
+          if len(wheels) != 2:
+              raise SystemExit(
+                  f"Expected exactly 2 Android wheels, found {len(wheels)}"
+              )
+
+          for wheel in wheels:
+              try:
+                  with ZipFile(wheel) as archive:
+                      bad_file = archive.testzip()
+                      if bad_file:
+                          raise SystemExit(
+                              f"Corrupted entry in {wheel}: {bad_file}"
+                          )
+              except BadZipFile as exc:
+                  raise SystemExit(
+                      f"Invalid wheel archive {wheel}: {exc}"
+                  )
+
+              print(f"{wheel}: {wheel.stat().st_size} bytes")
+
+          print("ANDROID WHEELS: PASS")
+          PY
+
+          sha256sum android-wheels/*.whl | tee android-wheels/SHA256SUMS.txt
+
+      - name: Pre-download critical Gradle dependencies
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "CLEAN PREVIOUS DEPLOYMENT"
-          echo "======================================"
+          echo "=============================================="
+          echo "GRADLE DEPENDENCY PRE-FLIGHT"
+          echo "=============================================="
 
-          rm -rf deployment
-          rm -rf .buildozer
-          rm -rf bin
+          mkdir -p "$RUNNER_TEMP/gradle-preflight"
 
-          rm -f buildozer.spec
-          rm -f pysidedeploy.spec
+          cat > "$RUNNER_TEMP/gradle-preflight/settings.gradle" <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
 
-          echo \
-            "Previous deployment files removed."
+          dependencyResolutionManagement {
+              repositoriesMode.set(
+                  RepositoriesMode.FAIL_ON_PROJECT_REPOS
+              )
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
 
-      - name: Build full V12 APK
+          rootProject.name = "gradle-preflight"
+          EOF
+
+          cat > "$RUNNER_TEMP/gradle-preflight/build.gradle" <<'EOF'
+          buildscript {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+
+              dependencies {
+                  classpath "com.android.tools.build:gradle:8.11.0"
+              }
+          }
+
+          repositories {
+              google()
+              mavenCentral()
+          }
+
+          configurations {
+              preflight
+          }
+
+          dependencies {
+              preflight "org.jetbrains.kotlin:kotlin-stdlib:2.1.20"
+              preflight "commons-io:commons-io:2.16.1"
+              preflight "org.ow2.asm:asm:9.7.1"
+              preflight "org.ow2.asm:asm-analysis:9.7.1"
+              preflight "org.ow2.asm:asm-commons:9.7.1"
+              preflight "org.apache.commons:commons-compress:1.21"
+              preflight "org.bouncycastle:bcprov-jdk18on:1.79"
+          }
+
+          tasks.register("resolvePreflight") {
+              doLast {
+                  configurations.preflight.resolve().each {
+                      println it
+                  }
+              }
+          }
+          EOF
+
+          cd "$RUNNER_TEMP/gradle-preflight"
+
+          GRADLE_VERSION="8.14.3"
+          GRADLE_ZIP="$RUNNER_TEMP/gradle-${GRADLE_VERSION}-bin.zip"
+          GRADLE_DIR="$RUNNER_TEMP/gradle-${GRADLE_VERSION}"
+
+          curl \
+            --fail \
+            --location \
+            --retry 5 \
+            --retry-all-errors \
+            --connect-timeout 30 \
+            --max-time 600 \
+            --output "$GRADLE_ZIP" \
+            "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
+
+          unzip -q "$GRADLE_ZIP" -d "$RUNNER_TEMP"
+
+          "$GRADLE_DIR/bin/gradle" \
+            --no-daemon \
+            --refresh-dependencies \
+            --stacktrace \
+            resolvePreflight
+
+          echo "GRADLE DEPENDENCY PRE-FLIGHT: PASS"
+
+      - name: Build full V13 APK
+        id: android_build
+        shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
 
-          echo "======================================"
-          echo "BUILD FULL V12 APK"
-          echo "======================================"
+          echo "=============================================="
+          echo "BUILD FULL V13 ANDROID APK"
+          echo "=============================================="
+
+          rm -rf deployment .buildozer bin
+          rm -f buildozer.spec pysidedeploy.spec build-v13.log
+
+          PYSIDE_WHEEL="android-wheels/PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
+          SHIBOKEN_WHEEL="android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
+
+          set +e
 
           pyside6-android-deploy \
             -f \
             -v \
             --keep-deployment-files \
-            --name "GestiuneIepuriRMV12" \
-            --wheel-pyside="android-wheels/PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl" \
-            --wheel-shiboken="android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl" \
-            2>&1 | tee build-v12.log
+            --name "$APP_NAME" \
+            --wheel-pyside="$PYSIDE_WHEEL" \
+            --wheel-shiboken="$SHIBOKEN_WHEEL" \
+            --ndk-path="$ANDROID_NDK_HOME" \
+            2>&1 | tee build-v13.log
 
-          echo ""
-          echo \
-            "===== ANDROID DISTRIBUTION ====="
+          build_rc=${PIPESTATUS[0]}
+
+          set -e
+
+          echo "build_exit_code=$build_rc" >> "$GITHUB_OUTPUT"
+
+          echo
+          echo "=============================================="
+          echo "BUILD EXIT CODE: $build_rc"
+          echo "=============================================="
 
           grep -E \
-            'Dist will have name|requirements \(' \
-            build-v12.log \
+            "Dist will have name|requirements \(|BUILD SUCCESSFUL|BUILD FAILED|FAILURE:|What went wrong|Could not resolve|Could not find" \
+            build-v13.log \
+            | tail -n 250 \
             || true
 
-          echo ""
-          echo "======================================"
-          echo "ANDROID BUILD COMMAND COMPLETED"
-          echo "======================================"
+          exit "$build_rc"
 
-      - name: Locate generated V12 APK
-        if: success()
-
+      - name: Collect deployment diagnostics
+        if: always()
+        shell: bash
         run: |
           set -euo pipefail
 
-          echo "======================================"
-          echo "LOCATE GENERATED APK"
-          echo "======================================"
+          mkdir -p dist/diagnostics
 
-          find \
-            "$GITHUB_WORKSPACE" \
-            "$HOME/.buildozer" \
+          cp v13-host-smoke.log dist/diagnostics/ 2>/dev/null || true
+          cp build-v13.log dist/diagnostics/ 2>/dev/null || true
+          cp buildozer.spec dist/diagnostics/ 2>/dev/null || true
+          cp pysidedeploy.spec dist/diagnostics/ 2>/dev/null || true
+
+          cp "$HOME/.gradle/gradle.properties" \
+            dist/diagnostics/gradle.properties \
+            2>/dev/null || true
+
+          cp android-wheels/SHA256SUMS.txt \
+            dist/diagnostics/android-wheel-sha256.txt \
+            2>/dev/null || true
+
+          {
+            echo "APP_NAME=$APP_NAME"
+            echo "PYSIDE_VERSION=$PYSIDE_VERSION"
+            echo "PYTHON_VERSION=$PYTHON_VERSION"
+            echo "JAVA_VERSION=$JAVA_VERSION"
+            echo "ANDROID_API=$ANDROID_API"
+            echo "ANDROID_MIN_API=$ANDROID_MIN_API"
+            echo "ANDROID_NDK_VERSION=$ANDROID_NDK_VERSION"
+            echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
+            echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-not-set}"
+            echo "GITHUB_SHA=$GITHUB_SHA"
+            echo "GITHUB_RUN_ID=$GITHUB_RUN_ID"
+            echo "GITHUB_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT"
+            echo "BUILD_EXIT_CODE=${{ steps.android_build.outputs.build_exit_code }}"
+          } > dist/diagnostics/build-environment.txt
+
+          java -version \
+            > dist/diagnostics/java-version.txt \
+            2>&1 || true
+
+          python --version \
+            > dist/diagnostics/python-version.txt \
+            2>&1 || true
+
+          python -m pip freeze \
+            > dist/diagnostics/pip-freeze.txt \
+            2>&1 || true
+
+          df -h \
+            > dist/diagnostics/disk-space.txt \
+            2>&1 || true
+
+          find "$GITHUB_WORKSPACE" "$HOME/.buildozer" \
             -type f \
-            -name '*.apk' \
+            \( \
+              -name "*.apk" \
+              -o -name "*.aab" \
+              -o -name "*.log" \
+              -o -name "build.gradle" \
+              -o -name "settings.gradle" \
+              -o -name "gradle.properties" \
+            \) \
             -print \
-            2>/dev/null \
-            | sort \
-            | tee \
-              v12-apk-locations.txt
+            > dist/diagnostics/generated-files.txt \
+            2>/dev/null || true
 
-          APK_COUNT="$(
-            grep -c '\.apk$' \
-              v12-apk-locations.txt \
-              || true
-          )"
+          if [ -f build-v13.log ]; then
+            grep -nE \
+              "FAILURE:|BUILD FAILED|What went wrong|Could not resolve|Could not find|Exception|Traceback|ERROR|Error" \
+              build-v13.log \
+              > dist/diagnostics/build-errors-extracted.txt \
+              2>/dev/null || true
+          fi
 
-          echo ""
-          echo \
-            "APK count: $APK_COUNT"
-
-          test \
-            "$APK_COUNT" \
-            -ge 1
-
-      - name: Stage V12 build results
+      - name: Stage and verify V13 APK
         if: always()
-
+        id: stage_apk
+        shell: bash
         run: |
-          set +e
+          set -euo pipefail
 
-          echo "======================================"
-          echo "STAGE V12 RESULTS"
-          echo "======================================"
+          echo "=============================================="
+          echo "SEARCH AND VERIFY APK"
+          echo "=============================================="
 
-          rm -rf dist
           mkdir -p dist
 
-          for f in \
-            v12-host-smoke.log \
-            build-v12.log \
-            v12-apk-locations.txt \
-            buildozer.spec \
-            pysidedeploy.spec \
-            requirements_android.txt \
-            GestiuneIepuriRMV12.pyproject \
-            SHA256SUMS_SOURCE.txt
-          do
-
-            if [ -f "$f" ]; then
-              cp \
-                "$f" \
-                dist/
-            fi
-
-          done
-
-          APK="$(
+          mapfile -t apk_candidates < <(
             find \
               "$GITHUB_WORKSPACE" \
               "$HOME/.buildozer" \
               -type f \
-              -name '*.apk' \
+              -name "*.apk" \
+              -size +1M \
               -print \
               2>/dev/null \
-              | sort \
-              | head -n 1
-          )"
+              | sort
+          )
 
-          if [ -n "$APK" ] && \
-             [ -s "$APK" ]; then
+          printf "%s\n" "${apk_candidates[@]:-}" \
+            > dist/diagnostics/apk-candidates.txt
 
-            FINAL_APK="dist/Gestiune-Iepuri-RM-V12-arm64-debug.apk"
+          if [ "${#apk_candidates[@]}" -eq 0 ]; then
+            {
+              echo "No APK was generated."
+              echo
+              echo "Build exit code: ${{ steps.android_build.outputs.build_exit_code }}"
+              echo
+              echo "Inspect:"
+              echo "- diagnostics/build-v13.log"
+              echo "- diagnostics/build-errors-extracted.txt"
+              echo "- diagnostics/generated-files.txt"
+              echo "- diagnostics/build-environment.txt"
+            } > dist/NO_APK_FOUND.txt
 
-            cp \
-              "$APK" \
-              "$FINAL_APK"
-
-            unzip -t \
-              "$FINAL_APK" \
-              > dist/apk_integrity_test.txt \
-              2>&1
-
-            unzip -l \
-              "$FINAL_APK" \
-              > dist/apk_contents.txt
-
-            sha256sum \
-              "$FINAL_APK" \
-              > dist/SHA256SUMS_APK.txt
-
-            file \
-              "$FINAL_APK" \
-              > dist/apk_file_type.txt
-
-            grep -E \
-              'lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)' \
-              dist/apk_contents.txt \
-              > dist/android_runtime_libraries.txt \
-              || true
-
-            echo ""
-            echo "===== APK ====="
-
-            ls -lh \
-              "$FINAL_APK"
-
-            echo ""
-            echo "===== SHA256 ====="
-
-            cat \
-              dist/SHA256SUMS_APK.txt
-
-          else
-
-            echo \
-              "No APK was generated. Inspect build-v12.log." \
-              > dist/NO_APK_FOUND.txt
-
-            echo ""
+            echo "apk_found=false" >> "$GITHUB_OUTPUT"
             echo "NO APK FOUND"
-
+            exit 0
           fi
 
-          exit 0
+          APK="${apk_candidates[0]}"
+          FINAL="dist/$APK_NAME"
 
-      - name: Upload V12 APK and diagnostics
+          echo "Selected APK: $APK"
+
+          cp "$APK" "$FINAL"
+
+          test -s "$FINAL"
+
+          unzip -t "$FINAL" \
+            > dist/apk_integrity_test.txt
+
+          unzip -l "$FINAL" \
+            > dist/apk_contents.txt
+
+          sha256sum "$FINAL" \
+            > dist/SHA256SUMS.txt
+
+          file "$FINAL" \
+            > dist/apk_file_type.txt
+
+          stat "$FINAL" \
+            > dist/apk_file_stat.txt
+
+          if ! grep -E \
+            "lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)" \
+            dist/apk_contents.txt \
+            > dist/apk_required_libraries.txt
+          then
+            echo "Required arm64 Qt/Python libraries were not found in APK." \
+              > dist/APK_LIBRARY_VALIDATION_FAILED.txt
+
+            echo "apk_found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          echo "APK integrity: PASS"
+          echo "APK native libraries: PASS"
+          echo "APK path: $FINAL"
+
+          echo "apk_found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Generate source SHA256 manifest
         if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
 
+          find . \
+            -type f \
+            \( \
+              -path "./.github/workflows/*.yml" \
+              -o -name "*.py" \
+              -o -name "*.pyproject" \
+              -o -name "requirements_android.txt" \
+              -o -path "./assets/fonts/*.ttf" \
+            \) \
+            -not -path "./.git/*" \
+            -not -path "./.buildozer/*" \
+            -not -path "./deployment/*" \
+            -not -path "./dist/*" \
+            -not -path "./android-wheels/*" \
+            -print0 \
+            | sort -z \
+            | xargs -0 sha256sum \
+            > dist/SHA256SUMS_SOURCE_V13.txt
+
+      - name: Create final build summary
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK_FOUND="${{ steps.stage_apk.outputs.apk_found }}"
+          BUILD_EXIT_CODE="${{ steps.android_build.outputs.build_exit_code }}"
+
+          {
+            echo "# Gestiune Iepuri RM V13 Android Build"
+            echo
+            echo "- Architecture: arm64-v8a"
+            echo "- PySide6: $PYSIDE_VERSION"
+            echo "- Host Python: $PYTHON_VERSION"
+            echo "- Java: $JAVA_VERSION"
+            echo "- Android compile API: $ANDROID_API"
+            echo "- Minimum Android API: $ANDROID_MIN_API"
+            echo "- Android NDK: $ANDROID_NDK_VERSION"
+            echo "- Build command exit code: ${BUILD_EXIT_CODE:-not-available}"
+            echo "- APK found: ${APK_FOUND:-false}"
+            echo "- Commit: $GITHUB_SHA"
+            echo "- Run ID: $GITHUB_RUN_ID"
+            echo
+          } | tee dist/BUILD_SUMMARY.md
+
+          cat dist/BUILD_SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${APK_FOUND:-false}" = "true" ]; then
+            {
+              echo "## Result"
+              echo
+              echo "V13 APK was generated and passed ZIP and native-library validation."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## Result"
+              echo
+              echo "No valid V13 APK was generated."
+              echo
+              echo "Download the diagnostics artifact and inspect:"
+              echo
+              echo "- build-v13.log"
+              echo "- build-errors-extracted.txt"
+              echo "- generated-files.txt"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload V13 APK and diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
-
         with:
-          name: Gestiune-Iepuri-RM-V12-FULL-arm64
-          path: dist/
-          if-no-files-found: warn
+          name: Gestiune-Iepuri-RM-V13-FULL-arm64
+          path: dist/*
+          if-no-files-found: error
           retention-days: 14
+          compression-level: 6
+
+      - name: Fail workflow if no valid APK exists
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ "${{ steps.stage_apk.outputs.apk_found }}" != "true" ]; then
+            echo "V13 failed because no valid APK was generated."
+            echo "The diagnostics artifact was uploaded."
+            exit 1
+          fi
+
+          echo "V13 BUILD COMPLETED SUCCESSFULLY."
