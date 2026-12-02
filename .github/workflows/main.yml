@@ -18,7 +18,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Linux prerequisites
+      - name: Install Linux prerequisites
         run: |
           set -euo pipefail
 
@@ -56,7 +56,7 @@ jobs:
           cmake --version
           ninja --version
 
-      - name: Python 3.12
+      - name: Configure Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -103,6 +103,8 @@ jobs:
           print("SQLAlchemy:", sqlalchemy.__version__)
           print("openpyxl:", openpyxl.__version__)
           print("ReportLab:", reportlab.Version)
+
+          print("")
           print("HOST DEPENDENCIES: PASS")
           PYEOF
 
@@ -121,12 +123,24 @@ jobs:
 
           test -d backend
           test -d ui_mobile
-          test -d assets/fonts
+
+          test -f backend/__init__.py
+          test -f backend/database/__init__.py
+          test -f backend/core/__init__.py
+          test -f backend/services/__init__.py
+          test -f backend/reproduction/__init__.py
+          test -f backend/health/__init__.py
+          test -f backend/genetics/__init__.py
+          test -f backend/breeding/__init__.py
+          test -f backend/import_export/__init__.py
+          test -f backend/export/__init__.py
+          test -f backend/audit/__init__.py
+          test -f ui_mobile/__init__.py
 
           test -f assets/fonts/DejaVuSans.ttf
           test -f assets/fonts/DejaVuSans-Bold.ttf
 
-          echo "Required files: PASS"
+          echo "Required project structure: PASS"
 
           python -m compileall -q \
             main.py \
@@ -140,7 +154,15 @@ jobs:
             GestiuneIepuriRMV12.pyproject \
             > /dev/null
 
-          echo "PySide project JSON: PASS"
+          echo "Deployment project JSON: PASS"
+
+      - name: Validate every Python file with AST
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "PYTHON AST VALIDATION"
+          echo "======================================"
 
           python - <<'PYEOF'
           import ast
@@ -151,33 +173,202 @@ jobs:
               Path("app_runtime.py"),
           ]
 
-          files.extend(Path("backend").rglob("*.py"))
-          files.extend(Path("ui_mobile").rglob("*.py"))
+          files.extend(
+              sorted(
+                  Path("backend").rglob("*.py")
+              )
+          )
 
-          parsed = 0
+          files.extend(
+              sorted(
+                  Path("ui_mobile").rglob("*.py")
+              )
+          )
+
+          failures = []
 
           for path in files:
-              source = path.read_text(
-                  encoding="utf-8-sig"
+              try:
+                  source = path.read_text(
+                      encoding="utf-8-sig"
+                  )
+
+                  ast.parse(
+                      source,
+                      filename=str(path),
+                  )
+
+                  print(
+                      "PASS:",
+                      path,
+                  )
+
+              except Exception as error:
+                  failures.append(
+                      (
+                          str(path),
+                          repr(error),
+                      )
+                  )
+
+                  print(
+                      "FAIL:",
+                      path,
+                      repr(error),
+                  )
+
+          print("")
+          print(
+              "Files checked:",
+              len(files),
+          )
+
+          if failures:
+              print("")
+              print(
+                  "AST VALIDATION FAILURES:"
               )
 
-              ast.parse(
-                  source,
-                  filename=str(path),
-              )
+              for path, error in failures:
+                  print(
+                      path,
+                      "=>",
+                      error,
+                  )
 
-              parsed += 1
+              raise SystemExit(1)
+
+          print("")
+          print(
+              "ALL PYTHON FILES: AST PASS"
+          )
+          PYEOF
+
+      - name: Validate PySide6 dependency parser on every Python file
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "PYSIDE6 DEPENDENCY PARSER PRECHECK"
+          echo "======================================"
+
+          python - <<'PYEOF'
+          from pathlib import Path
+
+          from PySide6.scripts.deploy_lib.dependency_util import (
+              pyside_module_imports,
+          )
+
+          files = [
+              Path("main.py"),
+              Path("app_runtime.py"),
+          ]
+
+          files.extend(
+              sorted(
+                  Path("backend").rglob("*.py")
+              )
+          )
+
+          files.extend(
+              sorted(
+                  Path("ui_mobile").rglob("*.py")
+              )
+          )
+
+          failures = []
+          modules = set()
+
+          for path in files:
+              try:
+                  found = pyside_module_imports(
+                      path
+                  )
+
+                  if found:
+                      modules.update(
+                          found
+                      )
+
+                  print(
+                      "PASS:",
+                      path,
+                      "=>",
+                      sorted(found)
+                      if found
+                      else [],
+                  )
+
+              except Exception as error:
+                  failures.append(
+                      (
+                          str(path),
+                          repr(error),
+                      )
+                  )
+
+                  print(
+                      "FAIL:",
+                      path,
+                      "=>",
+                      repr(error),
+                  )
+
+          print("")
+          print(
+              "Files checked:",
+              len(files),
+          )
 
           print(
-              "AST validation:",
-              parsed,
-              "Python files PASS",
+              "PySide modules:",
+              sorted(modules),
           )
+
+          if failures:
+              print("")
+              print(
+                  "======================================"
+              )
+              print(
+                  "PYSIDE6 PARSER FAILURES"
+              )
+              print(
+                  "======================================"
+              )
+
+              for path, error in failures:
+                  print(
+                      path,
+                      "=>",
+                      error,
+                  )
+
+              raise SystemExit(1)
+
+          print("")
+          print(
+              "PYSIDE6 DEPENDENCY PARSER: PASS"
+          )
+          PYEOF
+
+      - name: Validate startup dependency boundary
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "STARTUP DEPENDENCY VALIDATION"
+          echo "======================================"
+
+          python - <<'PYEOF'
+          from pathlib import Path
 
           startup_files = [
               Path("main.py"),
               Path("app_runtime.py"),
-              Path("ui_mobile/main_window.py"),
+              Path(
+                  "ui_mobile/main_window.py"
+              ),
           ]
 
           forbidden = (
@@ -197,29 +388,30 @@ jobs:
               for dependency in forbidden:
                   if dependency in source:
                       problems.append(
-                          f"{path}: "
-                          f"forbidden startup dependency "
-                          f"{dependency}"
+                          "{}: forbidden startup "
+                          "dependency {}".format(
+                              path,
+                              dependency,
+                          )
                       )
 
           if problems:
-              raise SystemExit(
+              print(
                   "\n".join(problems)
               )
 
+              raise SystemExit(1)
+
           print(
-              "STARTUP DEPENDENCY VALIDATION: PASS"
+              "STARTUP DEPENDENCY "
+              "VALIDATION: PASS"
           )
           PYEOF
-
-          echo ""
-          echo "======================================"
-          echo "SOURCE VALIDATION: PASS"
-          echo "======================================"
 
       - name: Full application host startup smoke test
         env:
           QT_QPA_PLATFORM: offscreen
+
         run: |
           set -euo pipefail
 
@@ -245,7 +437,9 @@ jobs:
             v12-host-smoke.log; then
 
             echo ""
-            echo "ERROR: Python startup error detected."
+            echo \
+              "ERROR: Python startup error detected."
+
             exit 1
           fi
 
@@ -253,7 +447,9 @@ jobs:
              [ "$rc" -ne 124 ]; then
 
             echo ""
-            echo "Unexpected startup exit code: $rc"
+            echo \
+              "Unexpected startup exit code: $rc"
+
             exit "$rc"
           fi
 
@@ -343,7 +539,8 @@ jobs:
           rm -f buildozer.spec
           rm -f pysidedeploy.spec
 
-          echo "Old deployment files removed."
+          echo \
+            "Previous deployment files removed."
 
       - name: Build full V12 APK
         run: |
@@ -377,6 +574,7 @@ jobs:
 
       - name: Locate generated V12 APK
         if: success()
+
         run: |
           set -euo pipefail
 
@@ -405,8 +603,9 @@ jobs:
 
           test "$APK_COUNT" -ge 1
 
-      - name: Stage and verify APK
+      - name: Stage V12 build results
         if: always()
+
         run: |
           set +e
 
@@ -427,9 +626,11 @@ jobs:
             GestiuneIepuriRMV12.pyproject \
             SHA256SUMS_SOURCE.txt
           do
+
             if [ -f "$f" ]; then
               cp "$f" dist/
             fi
+
           done
 
           APK="$(
@@ -470,22 +671,14 @@ jobs:
               "$FINAL_APK" \
               > dist/apk_file_type.txt
 
-            echo ""
-            echo "===== CHECK ARM64 / QT / PYTHON LIBRARIES ====="
-
             grep -E \
               'lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)' \
               dist/apk_contents.txt \
               > dist/android_runtime_libraries.txt \
               || true
 
-            cat \
-              dist/android_runtime_libraries.txt
-
             echo ""
-            echo "======================================"
-            echo "APK STAGED"
-            echo "======================================"
+            echo "===== APK ====="
 
             ls -lh \
               "$FINAL_APK"
@@ -493,18 +686,21 @@ jobs:
           else
 
             echo \
-              "No APK was generated. Inspect build-v12.log." \
+              "No APK was generated." \
               > dist/NO_APK_FOUND.txt
 
             echo ""
             echo "NO APK FOUND"
+
           fi
 
           exit 0
 
       - name: Upload V12 APK and diagnostics
         if: always()
+
         uses: actions/upload-artifact@v4
+
         with:
           name: Gestiune-Iepuri-RM-V12-FULL-arm64
           path: dist/
