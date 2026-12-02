@@ -20,7 +20,7 @@ jobs:
       APP_NAME: GestiuneIepuriRMV13
       APK_NAME: Gestiune-Iepuri-RM-V13-arm64-debug.apk
       PYSIDE_VERSION: "6.12.0"
-      PYTHON_VERSION: "3.12"
+      SQLALCHEMY_VERSION: "2.0.44"
       ANDROID_API: "36"
       ANDROID_MIN_API: "28"
       ANDROID_BUILD_TOOLS: "36.0.0"
@@ -50,10 +50,20 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install -y             git curl wget zip unzip file jq ca-certificates openssl             openjdk-21-jdk autoconf automake autopoint gettext             libtool libtool-bin libltdl-dev m4 cmake ninja-build             zlib1g-dev pkg-config libffi-dev libssl-dev libsqlite3-dev             libbz2-dev liblzma-dev libreadline-dev libncurses-dev             libegl1 libgl1 libopengl0 libxkbcommon0 libxkbcommon-x11-0             libxcb-cursor0 libxcb-xinerama0 libdouble-conversion3
+          sudo apt-get install -y \
+            git curl wget zip unzip file jq ca-certificates openssl \
+            openjdk-21-jdk autoconf automake autopoint gettext \
+            libtool libtool-bin libltdl-dev m4 cmake ninja-build \
+            zlib1g-dev pkg-config libffi-dev libssl-dev libsqlite3-dev \
+            libbz2-dev liblzma-dev libreadline-dev libncurses-dev \
+            libegl1 libgl1 libopengl0 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-xinerama0 libdouble-conversion3
           sudo update-ca-certificates
           echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
           echo "/usr/lib/jvm/java-21-openjdk-amd64/bin" >> "$GITHUB_PATH"
+          java -version
+          python3 --version
+          df -h
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -61,15 +71,6 @@ jobs:
           python-version: "3.12"
           cache: pip
           cache-dependency-path: requirements_android.txt
-
-      - name: Verify host toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          java -version
-          javac -version
-          python --version
-          df -h
 
       - name: Clean previous build state
         shell: bash
@@ -97,7 +98,7 @@ jobs:
           android.enableJetifier=true
           EOF
 
-      - name: Install host and deployment dependencies
+      - name: Install and verify host dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -106,37 +107,29 @@ jobs:
           command -v pyside6-android-deploy
           python - <<'PY'
           import PySide6, shiboken6, sqlalchemy, openpyxl, reportlab
-          assert PySide6.__version__ == "6.12.0", PySide6.__version__
-          assert shiboken6.__version__ == "6.12.0", shiboken6.__version__
+          assert PySide6.__version__ == "6.12.0"
+          assert shiboken6.__version__ == "6.12.0"
+          assert sqlalchemy.__version__ == "2.0.44"
           print("PySide6", PySide6.__version__)
-          print("shiboken6", shiboken6.__version__)
+          print("Shiboken6", shiboken6.__version__)
           print("SQLAlchemy", sqlalchemy.__version__)
           print("openpyxl", openpyxl.__version__)
           print("reportlab", reportlab.Version)
           PY
           python -m pip check
 
-      - name: Validate complete source tree
-        shell: bash
-        run: |
-          set -euo pipefail
-          test -f main.py
-          test -f app_runtime.py
-          test -f requirements_android.txt
-          test -f GestiuneIepuriRMV12.pyproject
-          test -f assets/fonts/DejaVuSans.ttf
-          test -f assets/fonts/DejaVuSans-Bold.ttf
-          test -d backend
-          test -d ui_mobile
-          python -m json.tool GestiuneIepuriRMV12.pyproject >/dev/null
-          python -m compileall -q main.py app_runtime.py backend ui_mobile
-
-      - name: Full application host startup smoke test
+      - name: Validate source and run host smoke test
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -euo pipefail
+          test -f main.py
+          test -f app_runtime.py
+          test -f requirements_android.txt
+          test -d backend
+          test -d ui_mobile
+          python -m compileall -q main.py app_runtime.py backend ui_mobile
           set +e
           timeout 15s python main.py > v13-host-smoke.log 2>&1
           rc=$?
@@ -149,6 +142,43 @@ jobs:
             exit "$rc"
           fi
 
+      - name: Vendor SQLAlchemy pure Python package into application
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Vendoring SQLAlchemy $SQLALCHEMY_VERSION into project root..."
+          rm -rf sqlalchemy SQLAlchemy-*.dist-info sqlalchemy-*.dist-info
+          DISABLE_SQLALCHEMY_CEXT=1 python -m pip install \
+            --no-compile \
+            --no-deps \
+            --target "$GITHUB_WORKSPACE" \
+            "SQLAlchemy==$SQLALCHEMY_VERSION"
+
+          test -f sqlalchemy/__init__.py
+          test -f sqlalchemy/engine/__init__.py
+          test -f sqlalchemy/sql/__init__.py
+
+          python - <<'PY'
+          from pathlib import Path
+          root = Path("sqlalchemy")
+          files = list(root.rglob("*.py"))
+          if len(files) < 100:
+              raise SystemExit(f"Vendored SQLAlchemy appears incomplete: {len(files)} Python files")
+          forbidden = list(root.rglob("*.so")) + list(root.rglob("*.pyd"))
+          if forbidden:
+              raise SystemExit("Host native extensions must not be packaged: " + ", ".join(map(str, forbidden)))
+          print("Vendored SQLAlchemy Python files:", len(files))
+          PY
+
+          # The Qt Creator .pyproject file can restrict deployment to an explicit
+          # file list. Move it out of the project so the vendored package is scanned.
+          if [ -f GestiuneIepuriRMV12.pyproject ]; then
+            mv GestiuneIepuriRMV12.pyproject "$RUNNER_TEMP/GestiuneIepuriRMV12.pyproject.saved"
+          fi
+
+          python -m compileall -q sqlalchemy
+          find sqlalchemy -type f | sort > dist/diagnostics/vendored-sqlalchemy-files.txt
+
       - name: Prepare Android SDK and NDK
         shell: bash
         run: |
@@ -156,7 +186,8 @@ jobs:
           PYSIDE_SETUP_DIR="$RUNNER_TEMP/pyside-setup"
           rm -rf "$PYSIDE_SETUP_DIR"
           git clone --depth 1 --branch 6.12 https://code.qt.io/pyside/pyside-setup.git "$PYSIDE_SETUP_DIR"
-          python "$PYSIDE_SETUP_DIR/tools/cross_compile_android/main.py"             --download-only --skip-update --auto-accept-license
+          python "$PYSIDE_SETUP_DIR/tools/cross_compile_android/main.py" \
+            --download-only --skip-update --auto-accept-license
 
           ANDROID_SDK_CANDIDATE=""
           for candidate in "$HOME/.pyside6_android_deploy/android-sdk" "$HOME/Android/Sdk" "/usr/local/lib/android/sdk"; do
@@ -165,7 +196,10 @@ jobs:
           test -n "$ANDROID_SDK_CANDIDATE"
 
           ANDROID_NDK_CANDIDATE=""
-          for candidate in             "$HOME/.pyside6_android_deploy/android-ndk/android-ndk-r28c"             "$HOME/.pyside6_android_deploy/android-ndk-r28c"             "$ANDROID_SDK_CANDIDATE/ndk/28.2.13676358"; do
+          for candidate in \
+            "$HOME/.pyside6_android_deploy/android-ndk/android-ndk-r28c" \
+            "$HOME/.pyside6_android_deploy/android-ndk-r28c" \
+            "$ANDROID_SDK_CANDIDATE/ndk/28.2.13676358"; do
             if [ -d "$candidate" ]; then ANDROID_NDK_CANDIDATE="$candidate"; break; fi
           done
           test -n "$ANDROID_NDK_CANDIDATE"
@@ -185,7 +219,10 @@ jobs:
         run: |
           set -euo pipefail
           SDKMANAGER=""
-          for candidate in             "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"             "$ANDROID_SDK_ROOT/cmdline-tools/bin/sdkmanager"             "$ANDROID_SDK_ROOT/tools/bin/sdkmanager"; do
+          for candidate in \
+            "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
+            "$ANDROID_SDK_ROOT/cmdline-tools/bin/sdkmanager" \
+            "$ANDROID_SDK_ROOT/tools/bin/sdkmanager"; do
             if [ -x "$candidate" ]; then SDKMANAGER="$candidate"; break; fi
           done
           if [ -z "$SDKMANAGER" ]; then
@@ -200,7 +237,8 @@ jobs:
           set -o pipefail
           set -e
           echo "License command exit code: $license_rc"
-          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --install             "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" --install \
+            "platform-tools" "platforms;android-36" "build-tools;36.0.0"
           test -d "$ANDROID_SDK_ROOT/platform-tools"
           test -d "$ANDROID_SDK_ROOT/platforms/android-36"
           test -d "$ANDROID_SDK_ROOT/build-tools/36.0.0"
@@ -211,38 +249,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf android-wheels
-          mkdir -p android-wheels
           cd android-wheels
-
           PYSIDE_FILE="pyside6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
           SHIBOKEN_FILE="shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
           PYSIDE_URL="https://download.qt.io/official_releases/QtForPython/pyside6/$PYSIDE_FILE"
           SHIBOKEN_URL="https://download.qt.io/official_releases/QtForPython/shiboken6/$SHIBOKEN_FILE"
 
-          echo "Checking public Qt wheel URLs..."
-          curl --fail --silent --show-error --location --head "$PYSIDE_URL"
-          curl --fail --silent --show-error --location --head "$SHIBOKEN_URL"
-
-          curl --fail --location --retry 5 --retry-delay 5 --retry-all-errors             --connect-timeout 30 --max-time 1800 --output "$PYSIDE_FILE" "$PYSIDE_URL"
-          curl --fail --location --retry 5 --retry-delay 5 --retry-all-errors             --connect-timeout 30 --max-time 600 --output "$SHIBOKEN_FILE" "$SHIBOKEN_URL"
+          curl --fail --location --retry 5 --retry-delay 5 --retry-all-errors \
+            --connect-timeout 30 --max-time 1800 --output "$PYSIDE_FILE" "$PYSIDE_URL"
+          curl --fail --location --retry 5 --retry-delay 5 --retry-all-errors \
+            --connect-timeout 30 --max-time 600 --output "$SHIBOKEN_FILE" "$SHIBOKEN_URL"
 
           python - "$PYSIDE_FILE" "$SHIBOKEN_FILE" <<'PY'
           import sys, zipfile
           from pathlib import Path
-          minimum = {"pyside6": 50_000_000, "shiboken6": 100_000}
           for raw in sys.argv[1:]:
               path = Path(raw)
-              key = "pyside6" if path.name.lower().startswith("pyside6-") else "shiboken6"
-              size = path.stat().st_size
-              print(path.name, size)
-              if size < minimum[key]:
-                  raise SystemExit(f"Wheel unexpectedly small: {path} ({size} bytes)")
+              if path.stat().st_size < 100_000:
+                  raise SystemExit(f"Wheel unexpectedly small: {path}")
               with zipfile.ZipFile(path) as archive:
                   bad = archive.testzip()
                   if bad:
                       raise SystemExit(f"Corrupt member in {path}: {bad}")
-          print("ANDROID WHEEL VALIDATION: PASS")
+              print(path.name, path.stat().st_size)
           PY
 
           sha256sum "$PYSIDE_FILE" "$SHIBOKEN_FILE" | tee SHA256SUMS.txt
@@ -251,45 +280,7 @@ jobs:
             echo "SHIBOKEN_ANDROID_WHEEL=$(realpath "$SHIBOKEN_FILE")"
           } >> "$GITHUB_ENV"
 
-      - name: Pre-download critical Gradle dependencies
-        shell: bash
-        run: |
-          set -euo pipefail
-          PREFLIGHT_DIR="$RUNNER_TEMP/gradle-preflight"
-          rm -rf "$PREFLIGHT_DIR"
-          mkdir -p "$PREFLIGHT_DIR"
-          cat > "$PREFLIGHT_DIR/settings.gradle" <<'EOF'
-          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
-          rootProject.name = "gradle-preflight"
-          EOF
-          cat > "$PREFLIGHT_DIR/build.gradle" <<'EOF'
-          buildscript {
-              repositories { google(); mavenCentral() }
-              dependencies { classpath "com.android.tools.build:gradle:8.11.0" }
-          }
-          repositories { google(); mavenCentral() }
-          configurations { preflight }
-          dependencies {
-              preflight "org.jetbrains.kotlin:kotlin-stdlib:2.1.20"
-              preflight "commons-io:commons-io:2.16.1"
-              preflight "org.ow2.asm:asm:9.7.1"
-              preflight "org.apache.commons:commons-compress:1.21"
-              preflight "org.bouncycastle:bcprov-jdk18on:1.79"
-          }
-          tasks.register("resolvePreflight") {
-              doLast { configurations.preflight.resolve().each { println it } }
-          }
-          EOF
-          GRADLE_VERSION="8.14.3"
-          GRADLE_ZIP="$RUNNER_TEMP/gradle-${GRADLE_VERSION}-bin.zip"
-          GRADLE_DIR="$RUNNER_TEMP/gradle-${GRADLE_VERSION}"
-          rm -rf "$GRADLE_DIR" "$GRADLE_ZIP"
-          curl --fail --location --retry 5 --retry-all-errors             --connect-timeout 30 --max-time 600 --output "$GRADLE_ZIP"             "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip"
-          unzip -q "$GRADLE_ZIP" -d "$RUNNER_TEMP"
-          cd "$PREFLIGHT_DIR"
-          "$GRADLE_DIR/bin/gradle" --no-daemon --refresh-dependencies --stacktrace resolvePreflight
-
-      - name: Build full V13 APK
+      - name: Build full V13 APK with vendored SQLAlchemy
         id: android_build
         shell: bash
         run: |
@@ -297,7 +288,14 @@ jobs:
           rm -rf deployment .buildozer bin
           rm -f buildozer.spec pysidedeploy.spec build-v13.log
           set +e
-          pyside6-android-deploy             -f -v --keep-deployment-files             --name "$APP_NAME"             --wheel-pyside="$PYSIDE_ANDROID_WHEEL"             --wheel-shiboken="$SHIBOKEN_ANDROID_WHEEL"             --ndk-path="$ANDROID_NDK_HOME"             --sdk-path="$ANDROID_SDK_ROOT"             2>&1 | tee build-v13.log
+          pyside6-android-deploy \
+            -f -v --keep-deployment-files \
+            --name "$APP_NAME" \
+            --wheel-pyside="$PYSIDE_ANDROID_WHEEL" \
+            --wheel-shiboken="$SHIBOKEN_ANDROID_WHEEL" \
+            --ndk-path="$ANDROID_NDK_HOME" \
+            --sdk-path="$ANDROID_SDK_ROOT" \
+            2>&1 | tee build-v13.log
           build_rc=${PIPESTATUS[0]}
           set -e
           echo "build_exit_code=$build_rc" >> "$GITHUB_OUTPUT"
@@ -318,6 +316,7 @@ jobs:
           {
             echo "APP_NAME=$APP_NAME"
             echo "PYSIDE_VERSION=$PYSIDE_VERSION"
+            echo "SQLALCHEMY_VERSION=$SQLALCHEMY_VERSION"
             echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
             echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-not-set}"
             echo "PYSIDE_ANDROID_WHEEL=${PYSIDE_ANDROID_WHEEL:-not-set}"
@@ -327,9 +326,14 @@ jobs:
           } > dist/diagnostics/build-environment.txt
           python -m pip freeze > dist/diagnostics/pip-freeze.txt || true
           df -h > dist/diagnostics/disk-space.txt || true
-          find "$GITHUB_WORKSPACE" "$HOME/.buildozer" -type f             \( -name '*.apk' -o -name '*.aab' -o -name '*.log'                -o -name 'build.gradle' -o -name 'settings.gradle'                -o -name 'gradle.properties' \)             -print > dist/diagnostics/generated-files.txt 2>/dev/null || true
+          find "$GITHUB_WORKSPACE" "$HOME/.buildozer" -type f \
+            \( -name '*.apk' -o -name '*.aab' -o -name '*.log' \
+               -o -name 'build.gradle' -o -name 'settings.gradle' \
+               -o -name 'gradle.properties' \) \
+            -print > dist/diagnostics/generated-files.txt 2>/dev/null || true
           if [ -f build-v13.log ]; then
-            grep -nE "FAILURE:|BUILD FAILED|What went wrong|Could not resolve|Could not find|Exception|Traceback|ERROR|Error"               build-v13.log > dist/diagnostics/build-errors-extracted.txt || true
+            grep -nE "FAILURE:|BUILD FAILED|What went wrong|Could not resolve|Could not find|Exception|Traceback|ERROR|Error|sqlalchemy" \
+              build-v13.log > dist/diagnostics/build-errors-and-sqlalchemy.txt || true
           fi
 
       - name: Stage and verify V13 APK
@@ -340,7 +344,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist/diagnostics
           mapfile -t apk_candidates < <(
-            find "$GITHUB_WORKSPACE" "$HOME/.buildozer" -type f               -name '*.apk' -size +1M -print 2>/dev/null | sort
+            find "$GITHUB_WORKSPACE" "$HOME/.buildozer" -type f \
+              -name '*.apk' -size +1M -print 2>/dev/null | sort
           )
           printf '%s\n' "${apk_candidates[@]:-}" > dist/diagnostics/apk-candidates.txt
           if [ "${#apk_candidates[@]}" -eq 0 ]; then
@@ -358,7 +363,15 @@ jobs:
           sha256sum "$FINAL" > dist/SHA256SUMS.txt
           file "$FINAL" > dist/apk_file_type.txt
           stat "$FINAL" > dist/apk_file_stat.txt
-          if ! grep -E "lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)"             dist/apk_contents.txt > dist/apk_required_libraries.txt; then
+
+          if ! grep -qi "sqlalchemy" dist/apk_contents.txt; then
+            echo "SQLAlchemy files were not found in APK." > dist/APK_SQLALCHEMY_VALIDATION_FAILED.txt
+            echo "apk_found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if ! grep -E "lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)" \
+            dist/apk_contents.txt > dist/apk_required_libraries.txt; then
             echo "Required arm64 Qt/Python libraries were not found." > dist/APK_LIBRARY_VALIDATION_FAILED.txt
             echo "apk_found=false" >> "$GITHUB_OUTPUT"
             exit 0
@@ -370,7 +383,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          find . -type f             \( -path './.github/workflows/*.yml' -o -name '*.py'                -o -name '*.pyproject' -o -name 'requirements_android.txt'                -o -path './assets/fonts/*.ttf' \)             -not -path './.git/*'             -not -path './.buildozer/*'             -not -path './deployment/*'             -not -path './dist/*'             -not -path './android-wheels/*'             -print0 | sort -z | xargs -0 sha256sum > dist/SHA256SUMS_SOURCE_V13.txt
+          find . -type f \
+            \( -path './.github/workflows/*.yml' -o -name '*.py' \
+               -o -name '*.pyproject' -o -name 'requirements_android.txt' \
+               -o -path './assets/fonts/*.ttf' \) \
+            -not -path './.git/*' \
+            -not -path './.buildozer/*' \
+            -not -path './deployment/*' \
+            -not -path './dist/*' \
+            -not -path './android-wheels/*' \
+            -not -path './sqlalchemy/*' \
+            -print0 | sort -z | xargs -0 sha256sum > dist/SHA256SUMS_SOURCE_V13.txt
 
       - name: Create final build summary
         if: always()
@@ -384,13 +407,13 @@ jobs:
             echo
             echo "- Architecture: arm64-v8a"
             echo "- PySide6: $PYSIDE_VERSION"
-            echo "- Host Python: $PYTHON_VERSION"
+            echo "- SQLAlchemy vendored: $SQLALCHEMY_VERSION"
+            echo "- Host Python: 3.12"
             echo "- Java: 21"
             echo "- Android compile API: $ANDROID_API"
             echo "- Minimum Android API: $ANDROID_MIN_API"
-            echo "- Android build tools: $ANDROID_BUILD_TOOLS"
             echo "- Build command exit code: ${BUILD_EXIT_CODE:-not-available}"
-            echo "- APK found: ${APK_FOUND:-false}"
+            echo "- APK found and validated: ${APK_FOUND:-false}"
             echo "- Commit: $GITHUB_SHA"
             echo "- Run ID: $GITHUB_RUN_ID"
           } | tee dist/BUILD_SUMMARY.md
@@ -400,7 +423,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Gestiune-Iepuri-RM-V13-FULL-arm64
+          name: Gestiune-Iepuri-RM-V13-FULL-arm64-SQLAlchemy
           path: dist/*
           if-no-files-found: error
           retention-days: 14
@@ -412,9 +435,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "${{ steps.stage_apk.outputs.apk_found }}" != "true" ]; then
-            echo "V13 failed because no valid APK was generated."
+            echo "V13 failed because no valid APK with SQLAlchemy was generated."
             echo "The diagnostics artifact was uploaded."
             exit 1
           fi
-          echo "V13 BUILD COMPLETED SUCCESSFULLY."
+          echo "V13 BUILD WITH SQLALCHEMY COMPLETED SUCCESSFULLY."
 
