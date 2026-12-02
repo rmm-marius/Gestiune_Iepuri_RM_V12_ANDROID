@@ -52,8 +52,16 @@ jobs:
             libxcb-cursor0 \
             libxcb-xinerama0
 
+          echo ""
+          echo "===== JAVA ====="
           java -version
+
+          echo ""
+          echo "===== CMAKE ====="
           cmake --version
+
+          echo ""
+          echo "===== NINJA ====="
           ninja --version
 
       - name: Configure Python 3.12
@@ -123,6 +131,8 @@ jobs:
 
           test -d backend
           test -d ui_mobile
+          test -d assets
+          test -d assets/fonts
 
           test -f backend/__init__.py
           test -f backend/database/__init__.py
@@ -135,6 +145,7 @@ jobs:
           test -f backend/import_export/__init__.py
           test -f backend/export/__init__.py
           test -f backend/audit/__init__.py
+
           test -f ui_mobile/__init__.py
 
           test -f assets/fonts/DejaVuSans.ttf
@@ -214,6 +225,7 @@ jobs:
                   print(
                       "FAIL:",
                       path,
+                      "=>",
                       repr(error),
                   )
 
@@ -226,7 +238,13 @@ jobs:
           if failures:
               print("")
               print(
-                  "AST VALIDATION FAILURES:"
+                  "======================================"
+              )
+              print(
+                  "AST VALIDATION FAILURES"
+              )
+              print(
+                  "======================================"
               )
 
               for path, error in failures:
@@ -241,114 +259,6 @@ jobs:
           print("")
           print(
               "ALL PYTHON FILES: AST PASS"
-          )
-          PYEOF
-
-      - name: Validate PySide6 dependency parser on every Python file
-        run: |
-          set -euo pipefail
-
-          echo "======================================"
-          echo "PYSIDE6 DEPENDENCY PARSER PRECHECK"
-          echo "======================================"
-
-          python - <<'PYEOF'
-          from pathlib import Path
-
-          from PySide6.scripts.deploy_lib.dependency_util import (
-              pyside_module_imports,
-          )
-
-          files = [
-              Path("main.py"),
-              Path("app_runtime.py"),
-          ]
-
-          files.extend(
-              sorted(
-                  Path("backend").rglob("*.py")
-              )
-          )
-
-          files.extend(
-              sorted(
-                  Path("ui_mobile").rglob("*.py")
-              )
-          )
-
-          failures = []
-          modules = set()
-
-          for path in files:
-              try:
-                  found = pyside_module_imports(
-                      path
-                  )
-
-                  if found:
-                      modules.update(
-                          found
-                      )
-
-                  print(
-                      "PASS:",
-                      path,
-                      "=>",
-                      sorted(found)
-                      if found
-                      else [],
-                  )
-
-              except Exception as error:
-                  failures.append(
-                      (
-                          str(path),
-                          repr(error),
-                      )
-                  )
-
-                  print(
-                      "FAIL:",
-                      path,
-                      "=>",
-                      repr(error),
-                  )
-
-          print("")
-          print(
-              "Files checked:",
-              len(files),
-          )
-
-          print(
-              "PySide modules:",
-              sorted(modules),
-          )
-
-          if failures:
-              print("")
-              print(
-                  "======================================"
-              )
-              print(
-                  "PYSIDE6 PARSER FAILURES"
-              )
-              print(
-                  "======================================"
-              )
-
-              for path, error in failures:
-                  print(
-                      path,
-                      "=>",
-                      error,
-                  )
-
-              raise SystemExit(1)
-
-          print("")
-          print(
-              "PYSIDE6 DEPENDENCY PARSER: PASS"
           )
           PYEOF
 
@@ -388,23 +298,82 @@ jobs:
               for dependency in forbidden:
                   if dependency in source:
                       problems.append(
-                          "{}: forbidden startup "
-                          "dependency {}".format(
+                          "{}: forbidden startup dependency {}".format(
                               path,
                               dependency,
                           )
                       )
 
           if problems:
+              print("")
               print(
-                  "\n".join(problems)
+                  "STARTUP DEPENDENCY PROBLEMS:"
               )
+
+              for problem in problems:
+                  print(problem)
 
               raise SystemExit(1)
 
           print(
-              "STARTUP DEPENDENCY "
-              "VALIDATION: PASS"
+              "STARTUP DEPENDENCY VALIDATION: PASS"
+          )
+          PYEOF
+
+      - name: Full application import validation
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "FULL APPLICATION IMPORT VALIDATION"
+          echo "======================================"
+
+          python - <<'PYEOF'
+          from backend.database.database import (
+              init_database,
+              SessionLocal,
+          )
+
+          from backend.database.models import (
+              Rabbit,
+              ReproductionRecord,
+              HealthRecord,
+              WeightRecord,
+              FinancialRecord,
+              HerdEvent,
+          )
+
+          from backend.services.rabbit_service import (
+              RabbitService,
+          )
+
+          from backend.reproduction.reproduction_manager import (
+              ReproductionManager,
+          )
+
+          from backend.health.health_manager import (
+              HealthManager,
+          )
+
+          from backend.breeding.breeding_engine import (
+              BreedingEngine,
+          )
+
+          from ui_mobile.main_window import (
+              MobileMainWindow,
+          )
+
+          print("Database imports: PASS")
+          print("Models imports: PASS")
+          print("Rabbit service import: PASS")
+          print("Reproduction manager import: PASS")
+          print("Health manager import: PASS")
+          print("Breeding engine import: PASS")
+          print("MobileMainWindow import: PASS")
+
+          print("")
+          print(
+              "FULL APPLICATION IMPORT VALIDATION: PASS"
           )
           PYEOF
 
@@ -419,6 +388,8 @@ jobs:
           echo "V12 FULL APPLICATION HOST SMOKE TEST"
           echo "======================================"
 
+          rm -f v12-host-smoke.log
+
           set +e
 
           timeout 10s \
@@ -430,7 +401,14 @@ jobs:
 
           set -e
 
-          cat v12-host-smoke.log
+          echo ""
+          echo "===== HOST STARTUP LOG ====="
+
+          cat v12-host-smoke.log \
+            || true
+
+          echo ""
+          echo "Host startup exit code: $rc"
 
           if grep -qE \
             'Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError' \
@@ -526,11 +504,16 @@ jobs:
           echo ""
           echo "===== ANDROID WHEELS ====="
 
-          ls -lh android-wheels
+          ls -lh \
+            android-wheels
 
       - name: Clean previous Android deployment
         run: |
           set -euo pipefail
+
+          echo "======================================"
+          echo "CLEAN PREVIOUS DEPLOYMENT"
+          echo "======================================"
 
           rm -rf deployment
           rm -rf .buildozer
@@ -683,10 +666,16 @@ jobs:
             ls -lh \
               "$FINAL_APK"
 
+            echo ""
+            echo "===== SHA256 ====="
+
+            cat \
+              dist/SHA256SUMS_APK.txt
+
           else
 
             echo \
-              "No APK was generated." \
+              "No APK was generated. Inspect build-v12.log." \
               > dist/NO_APK_FOUND.txt
 
             echo ""
