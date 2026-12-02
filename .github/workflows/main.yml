@@ -13,27 +13,21 @@ concurrency:
 env:
   APP_NAME: GestiuneIepuriRMV14
   APK_NAME: Gestiune-Iepuri-RM-V14-arm64-debug.apk
-
   PYSIDE_VERSION: "6.12.0"
   SQLALCHEMY_VERSION: "2.0.44"
   TYPING_EXTENSIONS_VERSION: "4.16.0"
   OPENPYXL_VERSION: "3.1.5"
   ET_XMLFILE_VERSION: "2.0.0"
   REPORTLAB_VERSION: "4.4.4"
-
   ANDROID_API: "36"
   ANDROID_MIN_API: "28"
   ANDROID_BUILD_TOOLS: "36.0.0"
   ANDROID_NDK_VERSION: "28.2.13676358"
-  ANDROID_NDK_LABEL: "r28c"
-
   PYTHONUNBUFFERED: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PIP_NO_INPUT: "1"
-
   DISABLE_SQLALCHEMY_CEXT: "1"
   PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: "0"
-
   GRADLE_OPTS: >-
     -Djava.net.preferIPv4Stack=true
     -Djava.net.preferIPv6Addresses=false
@@ -46,26 +40,27 @@ env:
     -XX:MaxMetaspaceSize=1g
     -Dfile.encoding=UTF-8
 
-
 jobs:
-
-  # ==========================================================
-  # JOB 1
-  # PRELIGHT COMPLET
-  #
-  # Daca acest job nu trece, Android NU porneste.
-  # ==========================================================
-
   preflight:
     name: V14 Preflight - Python SQLite Excel PDF
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 40
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Install Qt Linux libraries for preflight
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y \
+            libegl1 libgl1 libopengl0 \
+            libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-xinerama0 \
+            libdouble-conversion3
+          ldconfig -p | grep -E 'libEGL\.so\.1|libGL\.so\.1' || true
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -74,28 +69,17 @@ jobs:
           cache: pip
           cache-dependency-path: requirements_android.txt
 
-
       - name: Initialize preflight directories
         shell: bash
         run: |
           set -euo pipefail
-
-          rm -rf \
-            preflight-package \
-            preflight-diagnostics \
-            preflight-output
-
-          mkdir -p \
-            preflight-package \
-            preflight-diagnostics \
-            preflight-output
-
+          rm -rf preflight-package preflight-diagnostics preflight-output
+          mkdir -p preflight-package preflight-diagnostics preflight-output
           {
             echo "APP_NAME=$APP_NAME"
             echo "APP_VERSION=14.0"
             echo "GITHUB_SHA=$GITHUB_SHA"
             echo "GITHUB_RUN_ID=$GITHUB_RUN_ID"
-            echo "GITHUB_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT"
             echo "PYSIDE_VERSION=$PYSIDE_VERSION"
             echo "SQLALCHEMY_VERSION=$SQLALCHEMY_VERSION"
             echo "TYPING_EXTENSIONS_VERSION=$TYPING_EXTENSIONS_VERSION"
@@ -104,127 +88,39 @@ jobs:
             echo "REPORTLAB_VERSION=$REPORTLAB_VERSION"
           } > preflight-diagnostics/preflight-environment.txt
 
-
-      # ------------------------------------------------------
-      # Verificam exact fisierele importante V14
-      # ------------------------------------------------------
-
-      - name: Validate required V14 project structure
+      - name: Validate V14 project structure and source markers
         shell: bash
         run: |
           set -euo pipefail
-
-          required_files=(
-            "main.py"
-            "app_runtime.py"
-            "requirements_android.txt"
-            "ui_mobile/main_window.py"
-            "ui_mobile/android_file_access.py"
-            "ui_mobile/design_system.py"
-          )
-
-          required_directories=(
-            "backend"
-            "ui_mobile"
-          )
-
-          for required_file in "${required_files[@]}"; do
-            if [ ! -f "$required_file" ]; then
-              echo "MISSING REQUIRED FILE: $required_file"
-              exit 1
-            fi
+          for file in \
+            main.py app_runtime.py requirements_android.txt \
+            ui_mobile/main_window.py ui_mobile/android_file_access.py \
+            ui_mobile/design_system.py; do
+            test -f "$file" || { echo "Missing $file"; exit 1; }
           done
-
-          for required_directory in "${required_directories[@]}"; do
-            if [ ! -d "$required_directory" ]; then
-              echo "MISSING REQUIRED DIRECTORY: $required_directory"
-              exit 1
-            fi
-          done
-
-          echo "V14 project structure PASS."
-
-
-      # ------------------------------------------------------
-      # Verificam ca fisierele noi chiar sunt V14
-      # ------------------------------------------------------
-
-      - name: Validate V14 source markers
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          grep -q 'APP_VERSION = "14.0"' \
-            ui_mobile/main_window.py
-
-          grep -q 'TransferToHerdDialog' \
-            ui_mobile/main_window.py
-
-          grep -q 'pedigree_rabbit_combo' \
-            ui_mobile/main_window.py
-
-          grep -q 'Toate - efectiv curent' \
-            ui_mobile/main_window.py
-
-          grep -q 'APP_VERSION = "14.0"' \
-            app_runtime.py
-
-          grep -q 'startup_crash_v14.txt' \
-            main.py
-
-          echo "V14 source markers PASS."
-
-
-      # ------------------------------------------------------
-      # Host dependencies
-      # ------------------------------------------------------
+          test -d backend
+          test -d ui_mobile
+          grep -q 'APP_VERSION = "14.0"' ui_mobile/main_window.py
+          grep -q 'TransferToHerdDialog' ui_mobile/main_window.py
+          grep -q 'pedigree_rabbit_combo' ui_mobile/main_window.py
+          grep -q 'Toate - efectiv curent' ui_mobile/main_window.py
+          grep -q 'APP_VERSION = "14.0"' app_runtime.py
+          grep -q 'startup_crash_v14.txt' main.py
 
       - name: Install host validation dependencies
         shell: bash
         run: |
           set -euo pipefail
-
-          python -m pip install --upgrade \
-            pip \
-            setuptools \
-            wheel \
-            packaging \
-            tqdm \
-            pkginfo \
-            jinja2
-
-          python -m pip install \
-            --retries 5 \
-            --timeout 120 \
-            -r requirements_android.txt
-
+          python -m pip install --upgrade pip setuptools wheel packaging tqdm pkginfo jinja2
+          python -m pip install --retries 5 --timeout 120 -r requirements_android.txt
           python -m pip check
-
-          python -m pip freeze \
-            > preflight-diagnostics/pip-freeze-host.txt
-
-
-      # ------------------------------------------------------
-      # Sintaxa intreg proiectul
-      # ------------------------------------------------------
+          python -m pip freeze > preflight-diagnostics/pip-freeze-host.txt
 
       - name: Compile complete application source
         shell: bash
         run: |
           set -euo pipefail
-
-          python -m compileall -q \
-            main.py \
-            app_runtime.py \
-            backend \
-            ui_mobile
-
-          echo "COMPILEALL PASS."
-
-
-      # ------------------------------------------------------
-      # Smoke test real V14
-      # ------------------------------------------------------
+          python -m compileall -q main.py app_runtime.py backend ui_mobile
 
       - name: Run V14 host smoke test
         shell: bash
@@ -232,545 +128,132 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -euo pipefail
-
           set +e
-
-          timeout 15s python main.py \
-            > preflight-diagnostics/v14-host-smoke.log \
-            2>&1
-
+          timeout 15s python main.py > preflight-diagnostics/v14-host-smoke.log 2>&1
           smoke_rc=$?
-
           set -e
-
           cat preflight-diagnostics/v14-host-smoke.log || true
-
-          echo "HOST_SMOKE_EXIT_CODE=$smoke_rc" \
-            >> preflight-diagnostics/preflight-environment.txt
-
-          if grep -qE \
-            "Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError|Segmentation fault|STARTUP CRASH" \
-            preflight-diagnostics/v14-host-smoke.log; then
-
-            echo "Fatal Python error found in V14 host smoke test."
+          echo "HOST_SMOKE_EXIT_CODE=$smoke_rc" >> preflight-diagnostics/preflight-environment.txt
+          if grep -qE "Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError|Segmentation fault|STARTUP CRASH" preflight-diagnostics/v14-host-smoke.log; then
             exit 1
           fi
-
-          if [ "$smoke_rc" -ne 0 ] \
-            && [ "$smoke_rc" -ne 124 ]; then
-
-            echo "Unexpected host smoke exit code: $smoke_rc"
+          if [ "$smoke_rc" -ne 0 ] && [ "$smoke_rc" -ne 124 ]; then
             exit "$smoke_rc"
           fi
 
-          echo "V14 HOST SMOKE PASS."
-
-
-      # ======================================================
-      # VENDORED ANDROID PYTHON RUNTIME
-      #
-      # SQLAlchemy
-      # typing_extensions
-      # openpyxl
-      # et_xmlfile
-      # reportlab
-      #
-      # Nu copiem site-packages complet.
-      # ======================================================
-
-      - name: Vendor SQLAlchemy pure Python
+      - name: Vendor validated pure-Python runtime
         shell: bash
         run: |
           set -euo pipefail
-
-          echo "Vendoring SQLAlchemy $SQLALCHEMY_VERSION"
-
-          DISABLE_SQLALCHEMY_CEXT=1 \
+          DISABLE_SQLALCHEMY_CEXT=1 python -m pip install \
+            --no-binary SQLAlchemy --no-compile --no-deps --no-cache-dir \
+            --target preflight-package "SQLAlchemy==$SQLALCHEMY_VERSION"
           python -m pip install \
-            --no-binary SQLAlchemy \
-            --no-compile \
-            --no-deps \
-            --no-cache-dir \
-            --target preflight-package \
-            "SQLAlchemy==$SQLALCHEMY_VERSION"
-
-          test -f \
-            preflight-package/sqlalchemy/__init__.py
-
-          echo "SQLAlchemy vendoring PASS."
-
-
-      - name: Vendor typing_extensions
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Vendoring typing_extensions $TYPING_EXTENSIONS_VERSION"
-
+            --only-binary=:all: --no-compile --no-deps --no-cache-dir \
+            --target preflight-package "typing_extensions==$TYPING_EXTENSIONS_VERSION"
           python -m pip install \
-            --only-binary=:all: \
-            --no-compile \
-            --no-deps \
-            --no-cache-dir \
-            --target preflight-package \
-            "typing_extensions==$TYPING_EXTENSIONS_VERSION"
-
-          test -f \
-            preflight-package/typing_extensions.py
-
-          echo "typing_extensions vendoring PASS."
-
-
-      # ------------------------------------------------------
-      # openpyxl + dependency pura Python et_xmlfile
-      # ------------------------------------------------------
-
-      - name: Vendor openpyxl and et_xmlfile
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Vendoring openpyxl $OPENPYXL_VERSION"
-
+            --no-compile --no-deps --no-cache-dir --target preflight-package \
+            "openpyxl==$OPENPYXL_VERSION" "et_xmlfile==$ET_XMLFILE_VERSION"
           python -m pip install \
-            --no-compile \
-            --no-deps \
-            --no-cache-dir \
-            --target preflight-package \
-            "openpyxl==$OPENPYXL_VERSION"
-
-          echo "Vendoring et_xmlfile $ET_XMLFILE_VERSION"
-
-          python -m pip install \
-            --no-compile \
-            --no-deps \
-            --no-cache-dir \
-            --target preflight-package \
-            "et_xmlfile==$ET_XMLFILE_VERSION"
-
-          test -f \
-            preflight-package/openpyxl/__init__.py
-
-          test -f \
-            preflight-package/et_xmlfile/__init__.py
-
-          echo "openpyxl vendoring PASS."
-
-
-      # ------------------------------------------------------
-      # ReportLab.
-      #
-      # Fortam sursa pentru a nu introduce extensii Linux
-      # dintr-un manylinux wheel.
-      # ------------------------------------------------------
-
-      - name: Vendor ReportLab pure Python
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "Vendoring ReportLab $REPORTLAB_VERSION"
-
-          python -m pip install \
-            --no-binary reportlab \
-            --no-compile \
-            --no-deps \
-            --no-cache-dir \
-            --target preflight-package \
-            "reportlab==$REPORTLAB_VERSION"
-
-          test -f \
-            preflight-package/reportlab/__init__.py
-
-          echo "ReportLab vendoring PASS."
-
-
-      # ======================================================
-      # INTERZICEM ORICE EXTENSIE HOST
-      # ======================================================
+            --no-binary reportlab --no-compile --no-deps --no-cache-dir \
+            --target preflight-package "reportlab==$REPORTLAB_VERSION"
+          test -f preflight-package/sqlalchemy/__init__.py
+          test -f preflight-package/typing_extensions.py
+          test -f preflight-package/openpyxl/__init__.py
+          test -f preflight-package/et_xmlfile/__init__.py
+          test -f preflight-package/reportlab/__init__.py
 
       - name: Reject host native extensions
         shell: bash
         run: |
           set -euo pipefail
-
           python - <<'PY'
           from pathlib import Path
-
-          root = Path("preflight-package").resolve()
-
-          forbidden_patterns = (
-              "*.so",
-              "*.pyd",
-              "*.dll",
-              "*.dylib",
-          )
-
+          root = Path("preflight-package")
           forbidden = []
-
-          for pattern in forbidden_patterns:
-              forbidden.extend(
-                  root.rglob(pattern)
-              )
-
-          forbidden = sorted(
-              set(forbidden)
-          )
-
+          for pattern in ("*.so", "*.pyd", "*.dll", "*.dylib"):
+              forbidden.extend(root.rglob(pattern))
           if forbidden:
-              print(
-                  "HOST NATIVE EXTENSIONS FOUND:"
-              )
-
-              for path in forbidden:
-                  print(path)
-
-              raise SystemExit(
-                  "Host native extension must not "
-                  "be packaged in Android runtime."
-              )
-
-          print(
-              "No host native extensions found."
-          )
+              raise SystemExit("Host native extensions found:\n" + "\n".join(map(str, forbidden)))
+          print("No host native extensions found")
           PY
 
-
-      # ======================================================
-      # IZOLATED IMPORT
-      #
-      # Aici nu vrem import accidental din host site-packages.
-      # ======================================================
-
-      - name: Validate isolated vendored imports
+      - name: Validate isolated runtime and SQLite
         shell: bash
         run: |
           set -euo pipefail
-
-          python -I - <<'PY' \
-            | tee \
-              preflight-diagnostics/vendored-import-test.txt
-
+          python -I - <<'PY' | tee preflight-diagnostics/runtime-probe.txt
           import sys
           from pathlib import Path
-
-          runtime = Path(
-              "preflight-package"
-          ).resolve()
-
-          sys.path.insert(
-              0,
-              str(runtime),
-          )
-
-          import typing_extensions
-          import sqlalchemy
-          import openpyxl
-          import et_xmlfile
-          import reportlab
-
-          modules = (
+          runtime = Path("preflight-package").resolve()
+          sys.path.insert(0, str(runtime))
+          import typing_extensions, sqlalchemy, openpyxl, et_xmlfile, reportlab
+          for name, module in (
               ("typing_extensions", typing_extensions),
               ("sqlalchemy", sqlalchemy),
               ("openpyxl", openpyxl),
               ("et_xmlfile", et_xmlfile),
               ("reportlab", reportlab),
-          )
-
-          for name, module in modules:
-              path = Path(
-                  module.__file__
-              ).resolve()
-
-              print(
-                  name,
-                  "->",
-                  path,
-              )
-
-              if runtime not in path.parents:
-                  raise SystemExit(
-                      f"{name} was NOT loaded "
-                      "from vendored runtime."
-                  )
-
-          print(
-              "SQLAlchemy",
-              sqlalchemy.__version__,
-          )
-
-          print(
-              "openpyxl",
-              openpyxl.__version__,
-          )
-
-          print(
-              "ReportLab",
-              reportlab.Version,
-          )
-
-          assert (
-              sqlalchemy.__version__
-              == "2.0.44"
-          )
-
-          assert (
-              openpyxl.__version__
-              == "3.1.5"
-          )
-
-          assert (
-              reportlab.Version
-              == "4.4.4"
-          )
-
-          print(
-              "ISOLATED IMPORTS PASS"
-          )
-          PY
-
-
-      # ======================================================
-      # SQLALCHEMY + SQLITE PROBE
-      # ======================================================
-
-      - name: Validate vendored SQLAlchemy SQLite
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          python -I - <<'PY' \
-            | tee \
-              preflight-diagnostics/sqlalchemy-sqlite-probe.txt
-
-          import sys
-          from pathlib import Path
-
-          runtime = Path(
-              "preflight-package"
-          ).resolve()
-
-          sys.path.insert(
-              0,
-              str(runtime),
-          )
-
-          import typing_extensions
-
-          from sqlalchemy import (
-              create_engine,
-              text,
-          )
-
-          engine = create_engine(
-              "sqlite:///:memory:"
-          )
-
-          with engine.begin() as connection:
-              result = connection.execute(
-                  text("SELECT 1")
-              ).scalar_one()
-
-          engine.dispose()
-
-          if result != 1:
-              raise SystemExit(
-                  f"Unexpected SQLite result: {result}"
-              )
-
-          print(
-              "SQLAlchemy SQLite SELECT 1 PASS"
-          )
-          PY
-
-
-      # ======================================================
-      # EXCEL REAL ROUNDTRIP
-      #
-      # Nu este suficient import openpyxl.
-      # Generam, salvam, redeschidem si verificam celula.
-      # ======================================================
-
-      - name: Validate vendored Excel generation
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          python -I - <<'PY' \
-            | tee \
-              preflight-diagnostics/excel-probe.txt
-
-          import sys
-          from pathlib import Path
-
-          runtime = Path(
-              "preflight-package"
-          ).resolve()
-
-          output = Path(
-              "preflight-output/"
-              "v14_openpyxl_probe.xlsx"
-          ).resolve()
-
-          sys.path.insert(
-              0,
-              str(runtime),
-          )
-
-          import openpyxl
-
-          workbook = openpyxl.Workbook()
-          sheet = workbook.active
-
-          sheet.title = "V14_TEST"
-
-          sheet["A1"] = (
-              "Gestiune Iepuri RM"
-          )
-
-          sheet["A2"] = "V14"
-          sheet["B2"] = 14
-
-          workbook.save(output)
-
-          if not output.is_file():
-              raise SystemExit(
-                  "Excel file was not generated."
-              )
-
-          if output.stat().st_size < 1000:
-              raise SystemExit(
-                  "Excel file is unexpectedly small."
-              )
-
-          check = openpyxl.load_workbook(
-              output,
-              read_only=True,
-              data_only=True,
-          )
-
-          sheet = check["V14_TEST"]
-
-          if sheet["A1"].value != (
-              "Gestiune Iepuri RM"
           ):
-              raise SystemExit(
-                  "Excel roundtrip A1 failed."
-              )
-
-          if sheet["B2"].value != 14:
-              raise SystemExit(
-                  "Excel roundtrip B2 failed."
-              )
-
-          check.close()
-
-          print(
-              "Excel file:",
-              output,
-          )
-
-          print(
-              "Excel bytes:",
-              output.stat().st_size,
-          )
-
-          print(
-              "OPENPYXL ROUNDTRIP PASS"
-          )
+              path = Path(module.__file__).resolve()
+              print(name, path)
+              if runtime not in path.parents:
+                  raise SystemExit(f"{name} was not loaded from vendored runtime")
+          assert sqlalchemy.__version__ == "2.0.44"
+          assert openpyxl.__version__ == "3.1.5"
+          assert reportlab.Version == "4.4.4"
+          from sqlalchemy import create_engine, text
+          engine = create_engine("sqlite:///:memory:")
+          with engine.begin() as connection:
+              assert connection.execute(text("SELECT 1")).scalar_one() == 1
+          engine.dispose()
+          print("Runtime and SQLite PASS")
           PY
 
-
-      # ======================================================
-      # PDF REAL GENERATION
-      #
-      # Testam ReportLab-ul VENDORED.
-      # ======================================================
-
-      - name: Validate vendored PDF generation
+      - name: Validate Excel roundtrip
         shell: bash
         run: |
           set -euo pipefail
-
-          python -I - <<'PY' \
-            | tee \
-              preflight-diagnostics/pdf-probe.txt
-
+          python -I - <<'PY' | tee preflight-diagnostics/excel-probe.txt
           import sys
           from pathlib import Path
+          runtime = Path("preflight-package").resolve()
+          sys.path.insert(0, str(runtime))
+          import openpyxl
+          output = Path("preflight-output/v14_openpyxl_probe.xlsx")
+          wb = openpyxl.Workbook()
+          ws = wb.active
+          ws.title = "V14_TEST"
+          ws["A1"] = "Gestiune Iepuri RM"
+          ws["B2"] = 14
+          wb.save(output)
+          check = openpyxl.load_workbook(output, read_only=True, data_only=True)
+          assert check["V14_TEST"]["A1"].value == "Gestiune Iepuri RM"
+          assert check["V14_TEST"]["B2"].value == 14
+          check.close()
+          assert output.stat().st_size > 1000
+          print("Excel roundtrip PASS", output.stat().st_size)
+          PY
 
-          runtime = Path(
-              "preflight-package"
-          ).resolve()
-
-          output = Path(
-              "preflight-output/"
-              "v14_reportlab_probe.pdf"
-          ).resolve()
-
-          sys.path.insert(
-              0,
-              str(runtime),
-          )
-
+      - name: Validate PDF generation
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -I - <<'PY' | tee preflight-diagnostics/pdf-probe.txt
+          import sys
+          from pathlib import Path
+          runtime = Path("preflight-package").resolve()
+          sys.path.insert(0, str(runtime))
           from reportlab.lib.pagesizes import A4
           from reportlab.pdfgen import canvas
-
-          pdf = canvas.Canvas(
-              str(output),
-              pagesize=A4,
-          )
-
-          pdf.drawString(
-              72,
-              800,
-              "Gestiune Iepuri RM V14",
-          )
-
-          pdf.drawString(
-              72,
-              780,
-              "ReportLab Android preflight",
-          )
-
+          output = Path("preflight-output/v14_reportlab_probe.pdf")
+          pdf = canvas.Canvas(str(output), pagesize=A4)
+          pdf.drawString(72, 800, "Gestiune Iepuri RM V14")
           pdf.save()
-
-          if not output.is_file():
-              raise SystemExit(
-                  "PDF file was not generated."
-              )
-
-          if output.stat().st_size < 500:
-              raise SystemExit(
-                  "PDF file is unexpectedly small."
-              )
-
-          header = output.read_bytes()[:5]
-
-          if header != b"%PDF-":
-              raise SystemExit(
-                  f"Invalid PDF header: {header!r}"
-              )
-
-          print(
-              "PDF file:",
-              output,
-          )
-
-          print(
-              "PDF bytes:",
-              output.stat().st_size,
-          )
-
-          print(
-              "REPORTLAB PDF PASS"
-          )
+          assert output.stat().st_size > 500
+          assert output.read_bytes()[:5] == b"%PDF-"
+          print("PDF generation PASS", output.stat().st_size)
           PY
-
-
-      # ======================================================
-      # TEST IMPORTURI APLICATIE V14
-      # ======================================================
 
       - name: Validate V14 application imports with vendored runtime
         shell: bash
@@ -778,209 +261,51 @@ jobs:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -euo pipefail
-
-          python -I - <<'PY' \
-            | tee \
-              preflight-diagnostics/application-import-probe.txt
-
+          python -I - <<'PY' | tee preflight-diagnostics/application-import-probe.txt
           import sys
           from pathlib import Path
-
           project = Path.cwd().resolve()
-
-          runtime = (
-              project
-              / "preflight-package"
-          ).resolve()
-
-          sys.path.insert(
-              0,
-              str(runtime),
-          )
-
-          sys.path.insert(
-              1,
-              str(project),
-          )
-
-          import typing_extensions
-          import sqlalchemy
-          import openpyxl
-          import reportlab
-
-          from backend.database.database import (
-              init_database,
-          )
-
-          from ui_mobile.main_window import (
-              MobileMainWindow,
-              APP_VERSION,
-          )
-
-          if APP_VERSION != "14.0":
-              raise SystemExit(
-                  f"Unexpected APP_VERSION: "
-                  f"{APP_VERSION}"
-              )
-
-          print(
-              "APP_VERSION:",
-              APP_VERSION,
-          )
-
-          print(
-              "MobileMainWindow import PASS"
-          )
-
-          print(
-              "Application dependency import PASS"
-          )
+          runtime = (project / "preflight-package").resolve()
+          sys.path.insert(0, str(runtime))
+          sys.path.insert(1, str(project))
+          import typing_extensions, sqlalchemy, openpyxl, et_xmlfile, reportlab
+          from backend.database.database import init_database
+          from ui_mobile.main_window import MobileMainWindow, APP_VERSION
+          assert APP_VERSION == "14.0"
+          print("V14 application imports PASS")
           PY
 
-
-      # ======================================================
-      # COMPILE VENDORED PACKAGE
-      # ======================================================
-
-      - name: Compile vendored runtime
+      - name: Package validated runtime and diagnostics
         shell: bash
         run: |
           set -euo pipefail
-
-          python -m compileall -q \
-            preflight-package
-
-          find preflight-package \
-            -type f \
-            -print \
-            | sort \
-            > preflight-diagnostics/vendored-runtime-files.txt
-
-          {
-            echo "=== Runtime top-level ==="
-
-            find preflight-package \
-              -mindepth 1 \
-              -maxdepth 1 \
-              -printf '%f\n' \
-              | sort
-
-          } > \
-            preflight-diagnostics/vendored-runtime-top-level.txt
-
-
-      # ======================================================
-      # MANIFEST SHA256
-      # ======================================================
-
-      - name: Create vendored runtime SHA256 manifest
-        shell: bash
-        run: |
-          set -euo pipefail
-
+          python -m compileall -q preflight-package
+          find preflight-package -type f -print | sort > preflight-diagnostics/vendored-runtime-files.txt
           python - <<'PY'
           from pathlib import Path
           import hashlib
-
-          root = Path(
-              "preflight-package"
-          )
-
-          manifest = Path(
-              "preflight-diagnostics/"
-              "vendored-runtime-sha256.txt"
-          )
-
-          records = []
-
-          for path in sorted(
-              root.rglob("*")
-          ):
-              if not path.is_file():
-                  continue
-
-              digest = hashlib.sha256(
-                  path.read_bytes()
-              ).hexdigest()
-
-              relative = path.relative_to(
-                  root
-              )
-
-              records.append(
-                  f"{digest}  {relative}"
-              )
-
-          manifest.write_text(
-              "\n".join(records)
-              + "\n",
-              encoding="utf-8",
-          )
-
-          print(
-              "Manifest entries:",
-              len(records),
-          )
+          root = Path("preflight-package")
+          lines = []
+          for path in sorted(root.rglob("*")):
+              if path.is_file():
+                  lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(root)}")
+          Path("preflight-diagnostics/vendored-runtime-sha256.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY
-
-
-      # ======================================================
-      # CREARE RUNTIME TAR
-      # ======================================================
-
-      - name: Package validated V14 Python runtime
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          tar \
-            -czf preflight-runtime-v14.tar.gz \
-            -C preflight-package \
-            .
-
-          sha256sum \
-            preflight-runtime-v14.tar.gz \
-            > \
-            preflight-diagnostics/preflight-runtime-v14-sha256.txt
-
-          ls -lh \
-            preflight-runtime-v14.tar.gz
-
-
-      # ======================================================
-      # REZUMAT PREFLIGHT
-      # ======================================================
-
-      - name: Create V14 preflight summary
-        shell: bash
-        run: |
-          set -euo pipefail
-
+          tar -czf preflight-runtime-v14.tar.gz -C preflight-package .
+          sha256sum preflight-runtime-v14.tar.gz > preflight-diagnostics/preflight-runtime-v14-sha256.txt
           {
             echo "# V14 Preflight PASS"
             echo
+            echo "- Qt Linux libraries: PASS"
             echo "- Source compile: PASS"
             echo "- Host smoke test: PASS"
-            echo "- SQLAlchemy $SQLALCHEMY_VERSION: PASS"
-            echo "- typing_extensions $TYPING_EXTENSIONS_VERSION: PASS"
-            echo "- openpyxl $OPENPYXL_VERSION: PASS"
-            echo "- et_xmlfile $ET_XMLFILE_VERSION: PASS"
-            echo "- ReportLab $REPORTLAB_VERSION: PASS"
-            echo "- SQLite SELECT 1: PASS"
-            echo "- Excel create/read roundtrip: PASS"
-            echo "- PDF generation/header validation: PASS"
-            echo "- V14 application imports: PASS"
+            echo "- SQLAlchemy and SQLite: PASS"
+            echo "- openpyxl roundtrip: PASS"
+            echo "- ReportLab PDF: PASS"
+            echo "- V14 imports: PASS"
             echo "- Host native extensions: NONE"
-            echo
-            echo "Android build is permitted."
-          } \
-            | tee \
-              preflight-diagnostics/PREFLIGHT_V14_SUMMARY.md
-
-          cat \
-            preflight-diagnostics/PREFLIGHT_V14_SUMMARY.md \
-            >> "$GITHUB_STEP_SUMMARY"
-
+          } | tee preflight-diagnostics/PREFLIGHT_V14_SUMMARY.md
+          cat preflight-diagnostics/PREFLIGHT_V14_SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload V14 preflight diagnostics
         if: always()
@@ -994,7 +319,6 @@ jobs:
           retention-days: 14
           compression-level: 6
 
-
       - name: Upload validated V14 Python runtime
         uses: actions/upload-artifact@v4
         with:
@@ -1004,14 +328,6 @@ jobs:
           retention-days: 1
           compression-level: 0
 
-
-  # ==========================================================
-  # JOB 2
-  # ANDROID BUILD
-  #
-  # Porneste NUMAI daca jobul preflight a trecut.
-  # ==========================================================
-
   build-android:
     name: Build V14 arm64 APK
     needs: preflight
@@ -1019,87 +335,29 @@ jobs:
     timeout-minutes: 240
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v4
 
-
       - name: Record build start time
         shell: bash
-        run: |
-          set -euo pipefail
-
-          echo "BUILD_START_EPOCH=$(date +%s)" \
-            >> "$GITHUB_ENV"
-
-          echo \
-            "Build start: $(date --iso-8601=seconds)"
-
-
-      # ======================================================
-      # HOST PREREQUISITES
-      # ======================================================
+        run: echo "BUILD_START_EPOCH=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Install Linux prerequisites
         shell: bash
         run: |
           set -euo pipefail
-
           sudo apt-get update
-
           sudo apt-get install -y \
-            git \
-            curl \
-            wget \
-            zip \
-            unzip \
-            file \
-            jq \
-            ca-certificates \
-            openssl \
-            openjdk-21-jdk \
-            autoconf \
-            automake \
-            autopoint \
-            gettext \
-            libtool \
-            libtool-bin \
-            libltdl-dev \
-            m4 \
-            cmake \
-            ninja-build \
-            zlib1g-dev \
-            pkg-config \
-            libffi-dev \
-            libssl-dev \
-            libsqlite3-dev \
-            libbz2-dev \
-            liblzma-dev \
-            libreadline-dev \
-            libncurses-dev \
-            libegl1 \
-            libgl1 \
-            libopengl0 \
-            libxkbcommon0 \
-            libxkbcommon-x11-0 \
-            libxcb-cursor0 \
-            libxcb-xinerama0 \
-            libdouble-conversion3
-
+            git curl wget zip unzip file jq ca-certificates openssl \
+            openjdk-21-jdk autoconf automake autopoint gettext \
+            libtool libtool-bin libltdl-dev m4 cmake ninja-build \
+            zlib1g-dev pkg-config libffi-dev libssl-dev libsqlite3-dev \
+            libbz2-dev liblzma-dev libreadline-dev libncurses-dev \
+            libegl1 libgl1 libopengl0 libxkbcommon0 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-xinerama0 libdouble-conversion3
           sudo update-ca-certificates
-
-          echo \
-            "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" \
-            >> "$GITHUB_ENV"
-
-          echo \
-            "/usr/lib/jvm/java-21-openjdk-amd64/bin" \
-            >> "$GITHUB_PATH"
-
-          java -version
-          python3 --version
-          df -h
-
+          echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
+          echo "/usr/lib/jvm/java-21-openjdk-amd64/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -1108,25 +366,16 @@ jobs:
           cache: pip
           cache-dependency-path: requirements_android.txt
 
-
-      # ======================================================
-      # CACHES
-      # ======================================================
-
       - name: Restore Gradle cache
         uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: >-
-            gradle-${{ runner.os }}-java21-api36-v14-${{
-            hashFiles('requirements_android.txt') }}
+          key: gradle-${{ runner.os }}-java21-api36-v14-${{ hashFiles('requirements_android.txt') }}
           restore-keys: |
             gradle-${{ runner.os }}-java21-api36-v14-
             gradle-${{ runner.os }}-java21-api36-
-            gradle-${{ runner.os }}-java21-
-
 
       - name: Restore PySide Android SDK and NDK cache
         uses: actions/cache@v4
@@ -1134,831 +383,247 @@ jobs:
           path: |
             ~/.pyside6_android_deploy
             ~/.pyside6-android-deploy
-          key: >-
-            pyside-android-${{ runner.os }}-6.12.0-api36-ndk-r28c-v3
+          key: pyside-android-${{ runner.os }}-6.12.0-api36-ndk-r28c-v4
           restore-keys: |
             pyside-android-${{ runner.os }}-6.12.0-api36-ndk-r28c-
             pyside-android-${{ runner.os }}-6.12.0-
-
 
       - name: Restore Qt Android wheel cache
         uses: actions/cache@v4
         with:
           path: ~/.cache/gestiune-iepuri/qt-android-wheels/6.12.0
-          key: >-
-            qt-android-wheels-${{ runner.os }}-6.12.0-arm64-v3
+          key: qt-android-wheels-${{ runner.os }}-6.12.0-arm64-v4
 
-
-      # ======================================================
-      # CLEAN WORKSPACE
-      # ======================================================
-
-      - name: Clean current workspace build state
+      - name: Clean workspace and configure Gradle
         shell: bash
         run: |
           set -euo pipefail
-
-          rm -rf \
-            deployment \
-            .buildozer \
-            bin \
-            dist \
-            android-wheels \
-            sqlalchemy \
-            openpyxl \
-            et_xmlfile \
-            reportlab
-
-          rm -rf \
-            SQLAlchemy-*.dist-info \
-            sqlalchemy-*.dist-info \
-            typing_extensions-*.dist-info \
-            openpyxl-*.dist-info \
-            et_xmlfile-*.dist-info \
-            reportlab-*.dist-info
-
-          rm -f \
-            typing_extensions.py \
-            buildozer.spec \
-            pysidedeploy.spec \
-            build-v14.log \
-            v14-host-smoke.log
-
-          mkdir -p \
-            dist/diagnostics \
-            android-wheels \
-            "$HOME/.gradle"
-
-          echo "Workspace cleaned."
-          echo "Global Gradle/PySide caches preserved."
-
-
-      # ======================================================
-      # GRADLE CONFIG
-      # ======================================================
-
-      - name: Configure Gradle
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          mkdir -p "$HOME/.gradle"
-
-          cat > \
-            "$HOME/.gradle/gradle.properties" \
-            <<'EOF'
+          rm -rf deployment .buildozer bin dist android-wheels \
+            sqlalchemy openpyxl et_xmlfile reportlab
+          rm -rf SQLAlchemy-*.dist-info sqlalchemy-*.dist-info \
+            typing_extensions-*.dist-info openpyxl-*.dist-info \
+            et_xmlfile-*.dist-info reportlab-*.dist-info
+          rm -f typing_extensions.py buildozer.spec pysidedeploy.spec build-v14.log
+          mkdir -p dist/diagnostics android-wheels "$HOME/.gradle"
+          cat > "$HOME/.gradle/gradle.properties" <<'EOF'
           org.gradle.daemon=false
           org.gradle.parallel=false
           org.gradle.workers.max=2
-          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true -Djava.net.preferIPv6Addresses=false
-          systemProp.java.net.preferIPv4Stack=true
-          systemProp.java.net.preferIPv6Addresses=false
+          org.gradle.jvmargs=-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8 -Djava.net.preferIPv4Stack=true
           systemProp.org.gradle.internal.http.connectionTimeout=120000
           systemProp.org.gradle.internal.http.socketTimeout=120000
           android.useAndroidX=true
           android.enableJetifier=true
           EOF
 
-
-      # ======================================================
-      # INSTALARE BUILD TOOLS HOST
-      # ======================================================
-
       - name: Install host build dependencies
         shell: bash
         run: |
           set -euo pipefail
-
-          python -m pip install --upgrade \
-            pip \
-            setuptools \
-            wheel \
-            packaging \
-            tqdm \
-            pkginfo \
-            jinja2
-
-          python -m pip install \
-            --retries 5 \
-            --timeout 120 \
-            -r requirements_android.txt
-
-          command -v \
-            pyside6-android-deploy
-
+          python -m pip install --upgrade pip setuptools wheel packaging tqdm pkginfo jinja2
+          python -m pip install --retries 5 --timeout 120 -r requirements_android.txt
+          command -v pyside6-android-deploy
           python -m pip check
 
-
-      # ======================================================
-      # DESCARCAM RUNTIME-UL VALIDAT DE PREFLIGHT
-      # ======================================================
-
-      - name: Download validated V14 runtime
+      - name: Download and inject validated V14 runtime
         uses: actions/download-artifact@v4
         with:
           name: V14-validated-python-runtime
           path: validated-runtime
 
-
-      - name: Inject validated Python runtime
+      - name: Validate injected runtime
         shell: bash
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           set -euo pipefail
-
-          test -f \
-            validated-runtime/preflight-runtime-v14.tar.gz
-
-          tar \
-            -xzf \
-            validated-runtime/preflight-runtime-v14.tar.gz \
-            -C "$GITHUB_WORKSPACE"
-
+          tar -xzf validated-runtime/preflight-runtime-v14.tar.gz -C "$GITHUB_WORKSPACE"
           test -f sqlalchemy/__init__.py
           test -f typing_extensions.py
           test -f openpyxl/__init__.py
           test -f et_xmlfile/__init__.py
           test -f reportlab/__init__.py
-
-          echo "Validated V14 runtime injected."
-
-
-      # ======================================================
-      # NU PERMITEM HOST NATIVE LIBRARIES IN PROJECT
-      # ======================================================
-
-      - name: Reject native host Python libraries before Android build
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          python - <<'PY'
-          from pathlib import Path
-
-          roots = [
-              Path("sqlalchemy"),
-              Path("openpyxl"),
-              Path("et_xmlfile"),
-              Path("reportlab"),
-          ]
-
-          forbidden = []
-
-          for root in roots:
-              if not root.exists():
-                  continue
-
-              for pattern in (
-                  "*.so",
-                  "*.pyd",
-                  "*.dll",
-                  "*.dylib",
-              ):
-                  forbidden.extend(
-                      root.rglob(pattern)
-                  )
-
-          if forbidden:
-              for path in forbidden:
-                  print(path)
-
-              raise SystemExit(
-                  "Host native Python library detected."
-              )
-
-          print(
-              "Android Python runtime contains "
-              "no native host extensions."
-          )
-          PY
-
-
-      # ======================================================
-      # TEST INAINTE DE SDK/NDK
-      # ======================================================
-
-      - name: Test injected runtime before Android toolchain
-        shell: bash
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          set -euo pipefail
-
-          python -I - <<'PY' \
-            | tee \
-              dist/diagnostics/injected-runtime-test.txt
-
+          python -I - <<'PY' | tee dist/diagnostics/injected-runtime-test.txt
           import sys
           from pathlib import Path
-
           project = Path.cwd().resolve()
-
-          sys.path.insert(
-              0,
-              str(project),
-          )
-
-          import typing_extensions
-          import sqlalchemy
-          import openpyxl
-          import et_xmlfile
-          import reportlab
-
-          from sqlalchemy import (
-              create_engine,
-              text,
-          )
-
-          engine = create_engine(
-              "sqlite:///:memory:"
-          )
-
+          sys.path.insert(0, str(project))
+          import typing_extensions, sqlalchemy, openpyxl, et_xmlfile, reportlab
+          from sqlalchemy import create_engine, text
+          engine = create_engine("sqlite:///:memory:")
           with engine.begin() as connection:
-              result = connection.execute(
-                  text("SELECT 1")
-              ).scalar_one()
-
+              assert connection.execute(text("SELECT 1")).scalar_one() == 1
           engine.dispose()
-
-          if result != 1:
-              raise SystemExit(
-                  "SQLite runtime test failed."
-              )
-
-          from ui_mobile.main_window import (
-              APP_VERSION,
-              MobileMainWindow,
-          )
-
-          if APP_VERSION != "14.0":
-              raise SystemExit(
-                  f"Wrong app version: {APP_VERSION}"
-              )
-
-          print("V14 injected runtime PASS")
+          from ui_mobile.main_window import APP_VERSION, MobileMainWindow
+          assert APP_VERSION == "14.0"
+          print("Injected V14 runtime PASS")
           PY
-
-
-      - name: Run post-injection host smoke test
-        shell: bash
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          set -euo pipefail
-
           set +e
-
-          timeout 15s \
-            python main.py \
-            > v14-host-smoke.log \
-            2>&1
-
+          timeout 15s python main.py > dist/diagnostics/v14-host-smoke.log 2>&1
           smoke_rc=$?
-
           set -e
-
-          cp \
-            v14-host-smoke.log \
-            dist/diagnostics/
-
-          cat \
-            v14-host-smoke.log \
-            || true
-
-          if grep -qE \
-            "Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError|Segmentation fault|STARTUP CRASH" \
-            v14-host-smoke.log; then
-
-            echo "Post-injection host smoke FAILED."
+          cat dist/diagnostics/v14-host-smoke.log || true
+          if grep -qE "Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError|Segmentation fault|STARTUP CRASH" dist/diagnostics/v14-host-smoke.log; then
             exit 1
           fi
-
-          if [ "$smoke_rc" -ne 0 ] \
-            && [ "$smoke_rc" -ne 124 ]; then
-
+          if [ "$smoke_rc" -ne 0 ] && [ "$smoke_rc" -ne 124 ]; then
             exit "$smoke_rc"
           fi
 
-          echo "Post-injection V14 smoke PASS."
-
-
-      # ======================================================
-      # QT CREATOR PROJECT FILE
-      # ======================================================
-
-      - name: Remove restrictive Qt Creator project file
+      - name: Remove restrictive Qt Creator project files
         shell: bash
         run: |
           set -euo pipefail
-
-          if [ -f GestiuneIepuriRMV12.pyproject ]; then
-            mv \
-              GestiuneIepuriRMV12.pyproject \
-              "$RUNNER_TEMP/GestiuneIepuriRMV12.pyproject.saved"
-          fi
-
-          if [ -f GestiuneIepuriRMV13.pyproject ]; then
-            mv \
-              GestiuneIepuriRMV13.pyproject \
-              "$RUNNER_TEMP/GestiuneIepuriRMV13.pyproject.saved"
-          fi
-
-          if [ -f GestiuneIepuriRMV14.pyproject ]; then
-            mv \
-              GestiuneIepuriRMV14.pyproject \
-              "$RUNNER_TEMP/GestiuneIepuriRMV14.pyproject.saved"
-          fi
-
-          echo "Qt Creator restrictive project files handled."
-
-
-      # ======================================================
-      # ANDROID SDK + NDK
-      # ======================================================
+          for file in GestiuneIepuriRMV12.pyproject GestiuneIepuriRMV13.pyproject GestiuneIepuriRMV14.pyproject; do
+            if [ -f "$file" ]; then mv "$file" "$RUNNER_TEMP/$file.saved"; fi
+          done
 
       - name: Prepare Android SDK and NDK
         shell: bash
         run: |
           set -euo pipefail
-
-          locate_android_paths() {
-            local sdk_candidate=""
-            local ndk_candidate=""
-
+          locate_paths() {
+            local sdk="" ndk=""
             for candidate in \
               "$HOME/.pyside6_android_deploy/android-sdk" \
               "$HOME/.pyside6-android-deploy/android-sdk" \
-              "$HOME/Android/Sdk" \
-              "/usr/local/lib/android/sdk"; do
-
-              if [ -d "$candidate" ]; then
-                sdk_candidate="$candidate"
-                break
-              fi
+              "$HOME/Android/Sdk" "/usr/local/lib/android/sdk"; do
+              if [ -d "$candidate" ]; then sdk="$candidate"; break; fi
             done
-
-            if [ -n "$sdk_candidate" ]; then
-
+            if [ -n "$sdk" ]; then
               for candidate in \
                 "$HOME/.pyside6_android_deploy/android-ndk/android-ndk-r28c" \
                 "$HOME/.pyside6-android-deploy/android-ndk/android-ndk-r28c" \
                 "$HOME/.pyside6_android_deploy/android-ndk-r28c" \
                 "$HOME/.pyside6-android-deploy/android-ndk-r28c" \
-                "$sdk_candidate/ndk/$ANDROID_NDK_VERSION"; do
-
-                if [ -d "$candidate" ]; then
-                  ndk_candidate="$candidate"
-                  break
-                fi
+                "$sdk/ndk/$ANDROID_NDK_VERSION"; do
+                if [ -d "$candidate" ]; then ndk="$candidate"; break; fi
               done
             fi
-
-            if [ -n "$sdk_candidate" ] \
-              && [ -n "$ndk_candidate" ]; then
-
-              printf '%s\n' \
-                "$sdk_candidate"
-
-              printf '%s\n' \
-                "$ndk_candidate"
-
-              return 0
-            fi
-
-            return 1
+            if [ -n "$sdk" ] && [ -n "$ndk" ]; then printf '%s\n%s\n' "$sdk" "$ndk"; fi
           }
-
-          mapfile -t android_paths < <(
-            locate_android_paths || true
-          )
-
-          if [ "${#android_paths[@]}" -lt 2 ]; then
-
-            echo \
-              "Android cache missing/incomplete."
-
-            PYSIDE_SETUP_DIR="$RUNNER_TEMP/pyside-setup"
-
-            rm -rf \
-              "$PYSIDE_SETUP_DIR"
-
-            git clone \
-              --depth 1 \
-              --branch 6.12 \
-              https://code.qt.io/pyside/pyside-setup.git \
-              "$PYSIDE_SETUP_DIR"
-
-            python \
-              "$PYSIDE_SETUP_DIR/tools/cross_compile_android/main.py" \
-              --download-only \
-              --skip-update \
-              --auto-accept-license
-
-            mapfile -t android_paths < <(
-              locate_android_paths
-            )
-          else
-            echo \
-              "Using cached Android SDK and NDK."
+          mapfile -t paths < <(locate_paths)
+          if [ "${#paths[@]}" -lt 2 ]; then
+            setup="$RUNNER_TEMP/pyside-setup"
+            rm -rf "$setup"
+            git clone --depth 1 --branch 6.12 https://code.qt.io/pyside/pyside-setup.git "$setup"
+            python "$setup/tools/cross_compile_android/main.py" \
+              --download-only --skip-update --auto-accept-license
+            mapfile -t paths < <(locate_paths)
           fi
-
-          if [ "${#android_paths[@]}" -lt 2 ]; then
-            echo "Could not locate Android SDK/NDK."
-            exit 1
-          fi
-
-          ANDROID_SDK_CANDIDATE="${android_paths[0]}"
-          ANDROID_NDK_CANDIDATE="${android_paths[1]}"
-
-          test -d \
-            "$ANDROID_SDK_CANDIDATE"
-
-          test -f \
-            "$ANDROID_NDK_CANDIDATE/source.properties"
-
+          [ "${#paths[@]}" -ge 2 ] || { echo "SDK/NDK not found"; exit 1; }
           {
-            echo "ANDROID_HOME=$ANDROID_SDK_CANDIDATE"
-            echo "ANDROID_SDK_ROOT=$ANDROID_SDK_CANDIDATE"
-            echo "ANDROIDSDK=$ANDROID_SDK_CANDIDATE"
-            echo "ANDROID_NDK_HOME=$ANDROID_NDK_CANDIDATE"
-            echo "ANDROIDNDK=$ANDROID_NDK_CANDIDATE"
+            echo "ANDROID_HOME=${paths[0]}"
+            echo "ANDROID_SDK_ROOT=${paths[0]}"
+            echo "ANDROIDSDK=${paths[0]}"
+            echo "ANDROID_NDK_HOME=${paths[1]}"
+            echo "ANDROIDNDK=${paths[1]}"
             echo "ANDROIDAPI=$ANDROID_API"
             echo "ANDROIDMINAPI=$ANDROID_MIN_API"
           } >> "$GITHUB_ENV"
-
-          echo \
-            "SDK=$ANDROID_SDK_CANDIDATE"
-
-          echo \
-            "NDK=$ANDROID_NDK_CANDIDATE"
-
-          cat \
-            "$ANDROID_NDK_CANDIDATE/source.properties"
-
-
-      # ======================================================
-      # SDKMANAGER
-      # ======================================================
 
       - name: Verify Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
-
-          SDKMANAGER=""
-
+          sdkmanager=""
           for candidate in \
             "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" \
             "$ANDROID_SDK_ROOT/cmdline-tools/bin/sdkmanager" \
             "$ANDROID_SDK_ROOT/tools/bin/sdkmanager"; do
-
-            if [ -x "$candidate" ]; then
-              SDKMANAGER="$candidate"
-              break
-            fi
+            if [ -x "$candidate" ]; then sdkmanager="$candidate"; break; fi
           done
-
-          if [ -z "$SDKMANAGER" ]; then
-
-            SDKMANAGER="$(
-              find "$ANDROID_SDK_ROOT" \
-                -type f \
-                -name sdkmanager \
-                -perm -u+x \
-                -print \
-                2>/dev/null \
-                | head -n 1
-            )"
+          if [ -z "$sdkmanager" ]; then
+            sdkmanager="$(find "$ANDROID_SDK_ROOT" -type f -name sdkmanager -perm -u+x -print 2>/dev/null | head -n 1)"
           fi
-
-          test -n "$SDKMANAGER"
-
-          "$SDKMANAGER" \
-            --sdk_root="$ANDROID_SDK_ROOT" \
-            --version
-
-          set +e
-          set +o pipefail
-
-          yes \
-            | "$SDKMANAGER" \
-                --sdk_root="$ANDROID_SDK_ROOT" \
-                --licenses \
-                >/dev/null
-
-          license_rc=$?
-
-          set -o pipefail
-          set -e
-
-          echo \
-            "License exit code: $license_rc"
-
-          "$SDKMANAGER" \
-            --sdk_root="$ANDROID_SDK_ROOT" \
-            --install \
-            "platform-tools" \
-            "platforms;android-$ANDROID_API" \
+          test -n "$sdkmanager"
+          set +e; set +o pipefail
+          yes | "$sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --licenses >/dev/null
+          set -o pipefail; set -e
+          "$sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --install \
+            "platform-tools" "platforms;android-$ANDROID_API" \
             "build-tools;$ANDROID_BUILD_TOOLS"
-
-          test -d \
-            "$ANDROID_SDK_ROOT/platform-tools"
-
-          test -d \
-            "$ANDROID_SDK_ROOT/platforms/android-$ANDROID_API"
-
-          test -d \
-            "$ANDROID_SDK_ROOT/build-tools/$ANDROID_BUILD_TOOLS"
-
-
-      # ======================================================
-      # QT ANDROID ARM64 WHEELS
-      # ======================================================
 
       - name: Prepare Qt Android arm64 wheels
         shell: bash
         run: |
           set -euo pipefail
-
-          CACHE_DIR="$HOME/.cache/gestiune-iepuri/qt-android-wheels/$PYSIDE_VERSION"
-
-          mkdir -p \
-            "$CACHE_DIR"
-
-          PYSIDE_FILE="pyside6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
-
-          SHIBOKEN_FILE="shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
-
-          PYSIDE_URL="https://download.qt.io/official_releases/QtForPython/pyside6/$PYSIDE_FILE"
-
-          SHIBOKEN_URL="https://download.qt.io/official_releases/QtForPython/shiboken6/$SHIBOKEN_FILE"
-
-          validate_wheel() {
-
+          cache="$HOME/.cache/gestiune-iepuri/qt-android-wheels/$PYSIDE_VERSION"
+          mkdir -p "$cache"
+          pyside="pyside6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
+          shiboken="shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl"
+          validate() {
             python - "$1" <<'PY'
-          import sys
-          import zipfile
+          import sys, zipfile
           from pathlib import Path
-
           path = Path(sys.argv[1])
-
-          if not path.is_file():
-              raise SystemExit(
-                  f"Missing wheel: {path}"
-              )
-
-          if path.stat().st_size < 100_000:
-              raise SystemExit(
-                  f"Wheel too small: {path}"
-              )
-
+          assert path.is_file() and path.stat().st_size > 100000
           with zipfile.ZipFile(path) as archive:
-              bad = archive.testzip()
-
-              if bad:
-                  raise SystemExit(
-                      f"Corrupt member: {bad}"
-                  )
-
-          print(
-              "Valid wheel:",
-              path.name,
-              path.stat().st_size,
-          )
+              assert archive.testzip() is None
           PY
           }
-
-          if ! validate_wheel \
-            "$CACHE_DIR/$PYSIDE_FILE"; then
-
-            rm -f \
-              "$CACHE_DIR/$PYSIDE_FILE"
-
-            curl \
-              --fail \
-              --location \
-              --retry 5 \
-              --retry-delay 5 \
-              --retry-all-errors \
-              --connect-timeout 30 \
-              --max-time 1800 \
-              --output \
-                "$CACHE_DIR/$PYSIDE_FILE" \
-              "$PYSIDE_URL"
-
-            validate_wheel \
-              "$CACHE_DIR/$PYSIDE_FILE"
+          if ! validate "$cache/$pyside"; then
+            rm -f "$cache/$pyside"
+            curl --fail --location --retry 5 --retry-all-errors \
+              --connect-timeout 30 --max-time 1800 \
+              -o "$cache/$pyside" \
+              "https://download.qt.io/official_releases/QtForPython/pyside6/$pyside"
           fi
-
-          if ! validate_wheel \
-            "$CACHE_DIR/$SHIBOKEN_FILE"; then
-
-            rm -f \
-              "$CACHE_DIR/$SHIBOKEN_FILE"
-
-            curl \
-              --fail \
-              --location \
-              --retry 5 \
-              --retry-delay 5 \
-              --retry-all-errors \
-              --connect-timeout 30 \
-              --max-time 600 \
-              --output \
-                "$CACHE_DIR/$SHIBOKEN_FILE" \
-              "$SHIBOKEN_URL"
-
-            validate_wheel \
-              "$CACHE_DIR/$SHIBOKEN_FILE"
+          if ! validate "$cache/$shiboken"; then
+            rm -f "$cache/$shiboken"
+            curl --fail --location --retry 5 --retry-all-errors \
+              --connect-timeout 30 --max-time 600 \
+              -o "$cache/$shiboken" \
+              "https://download.qt.io/official_releases/QtForPython/shiboken6/$shiboken"
           fi
-
-          cp \
-            "$CACHE_DIR/$PYSIDE_FILE" \
-            android-wheels/
-
-          cp \
-            "$CACHE_DIR/$SHIBOKEN_FILE" \
-            android-wheels/
-
-          sha256sum \
-            "android-wheels/$PYSIDE_FILE" \
-            "android-wheels/$SHIBOKEN_FILE" \
-            | tee \
-              android-wheels/SHA256SUMS.txt
-
+          validate "$cache/$pyside"
+          validate "$cache/$shiboken"
+          cp "$cache/$pyside" android-wheels/
+          cp "$cache/$shiboken" android-wheels/
+          sha256sum "android-wheels/$pyside" "android-wheels/$shiboken" | tee android-wheels/SHA256SUMS.txt
           {
-            echo "PYSIDE_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/$PYSIDE_FILE"
-            echo "SHIBOKEN_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/$SHIBOKEN_FILE"
+            echo "PYSIDE_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/$pyside"
+            echo "SHIBOKEN_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/$shiboken"
           } >> "$GITHUB_ENV"
-
-
-      # ======================================================
-      # ACTUAL ANDROID BUILD
-      # ======================================================
 
       - name: Build full V14 Android APK
         id: android_build
         shell: bash
         run: |
           set -uo pipefail
-
-          rm -rf \
-            deployment \
-            .buildozer \
-            bin
-
-          rm -f \
-            buildozer.spec \
-            pysidedeploy.spec \
-            build-v14.log
-
+          rm -rf deployment .buildozer bin
+          rm -f buildozer.spec pysidedeploy.spec build-v14.log
           set +e
-
           pyside6-android-deploy \
-            -f \
-            -v \
-            --keep-deployment-files \
+            -f -v --keep-deployment-files \
             --name "$APP_NAME" \
             --wheel-pyside="$PYSIDE_ANDROID_WHEEL" \
             --wheel-shiboken="$SHIBOKEN_ANDROID_WHEEL" \
             --ndk-path="$ANDROID_NDK_HOME" \
             --sdk-path="$ANDROID_SDK_ROOT" \
-            2>&1 \
-            | tee build-v14.log
-
-          build_rc=${PIPESTATUS[0]}
-
+            2>&1 | tee build-v14.log
+          rc=${PIPESTATUS[0]}
           set -e
+          echo "build_exit_code=$rc" >> "$GITHUB_OUTPUT"
+          exit "$rc"
 
-          echo \
-            "build_exit_code=$build_rc" \
-            >> "$GITHUB_OUTPUT"
-
-          echo \
-            "Android build exit code: $build_rc"
-
-          exit "$build_rc"
-
-
-      # ======================================================
-      # DIAGNOSTICS
-      # ======================================================
-
-      - name: Collect V14 deployment diagnostics
+      - name: Collect deployment diagnostics
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p \
-            dist/diagnostics
-
-          cp \
-            v14-host-smoke.log \
-            dist/diagnostics/ \
-            2>/dev/null || true
-
-          cp \
-            build-v14.log \
-            dist/diagnostics/ \
-            2>/dev/null || true
-
-          cp \
-            buildozer.spec \
-            dist/diagnostics/ \
-            2>/dev/null || true
-
-          cp \
-            pysidedeploy.spec \
-            dist/diagnostics/ \
-            2>/dev/null || true
-
-          cp \
-            "$HOME/.gradle/gradle.properties" \
-            dist/diagnostics/ \
-            2>/dev/null || true
-
-          cp \
-            android-wheels/SHA256SUMS.txt \
-            dist/diagnostics/android-wheel-sha256.txt \
-            2>/dev/null || true
-
-          {
-            echo "APP_NAME=$APP_NAME"
-            echo "APP_VERSION=14.0"
-            echo "PYSIDE_VERSION=$PYSIDE_VERSION"
-            echo "SQLALCHEMY_VERSION=$SQLALCHEMY_VERSION"
-            echo "TYPING_EXTENSIONS_VERSION=$TYPING_EXTENSIONS_VERSION"
-            echo "OPENPYXL_VERSION=$OPENPYXL_VERSION"
-            echo "ET_XMLFILE_VERSION=$ET_XMLFILE_VERSION"
-            echo "REPORTLAB_VERSION=$REPORTLAB_VERSION"
-            echo "ANDROID_API=$ANDROID_API"
-            echo "ANDROID_MIN_API=$ANDROID_MIN_API"
-            echo "ANDROID_BUILD_TOOLS=$ANDROID_BUILD_TOOLS"
-            echo "ANDROID_HOME=${ANDROID_HOME:-not-set}"
-            echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-not-set}"
-            echo "PYSIDE_ANDROID_WHEEL=${PYSIDE_ANDROID_WHEEL:-not-set}"
-            echo "SHIBOKEN_ANDROID_WHEEL=${SHIBOKEN_ANDROID_WHEEL:-not-set}"
-            echo "GITHUB_SHA=$GITHUB_SHA"
-            echo "GITHUB_RUN_ID=$GITHUB_RUN_ID"
-            echo "GITHUB_RUN_ATTEMPT=$GITHUB_RUN_ATTEMPT"
-            echo "BUILD_START_EPOCH=${BUILD_START_EPOCH:-not-set}"
-            echo "BUILD_EXIT_CODE=${{ steps.android_build.outputs.build_exit_code }}"
-          } > \
-            dist/diagnostics/build-environment.txt
-
-          python -m pip freeze \
-            > \
-            dist/diagnostics/pip-freeze-build.txt \
-            || true
-
-          df -h \
-            > \
-            dist/diagnostics/disk-space.txt \
-            || true
-
-          find \
-            "$GITHUB_WORKSPACE" \
-            "$HOME/.buildozer" \
-            -type f \
-            \( \
-              -name '*.apk' \
-              -o -name '*.aab' \
-              -o -name '*.log' \
-              -o -name 'build.gradle' \
-              -o -name 'settings.gradle' \
-              -o -name 'gradle.properties' \
-            \) \
-            -print \
-            > \
-            dist/diagnostics/generated-files.txt \
-            2>/dev/null \
-            || true
-
+          mkdir -p dist/diagnostics
+          cp build-v14.log buildozer.spec pysidedeploy.spec dist/diagnostics/ 2>/dev/null || true
+          cp android-wheels/SHA256SUMS.txt dist/diagnostics/android-wheel-sha256.txt 2>/dev/null || true
+          python -m pip freeze > dist/diagnostics/pip-freeze-build.txt || true
+          df -h > dist/diagnostics/disk-space.txt || true
           if [ -d deployment ]; then
-
-            find deployment \
-              -type f \
-              -print \
-              | sort \
-              > \
-              dist/diagnostics/deployment-files.txt \
-              || true
+            find deployment -type f -print | sort > dist/diagnostics/deployment-files.txt
           fi
-
           if [ -f build-v14.log ]; then
-
-            grep -nE \
-              "FAILURE:|BUILD FAILED|What went wrong|Could not resolve|Could not find|Exception|Traceback|ERROR|Error|sqlalchemy|typing_extensions|openpyxl|et_xmlfile|reportlab" \
-              build-v14.log \
-              > \
-              dist/diagnostics/build-errors-and-runtime.txt \
-              || true
+            grep -nE "FAILURE:|BUILD FAILED|Exception|Traceback|ERROR|Error|sqlalchemy|typing_extensions|openpyxl|et_xmlfile|reportlab" \
+              build-v14.log > dist/diagnostics/build-errors-and-runtime.txt || true
           fi
-
-
-      # ======================================================
-      # VERIFICARE DEPLOYMENT
-      # ======================================================
 
       - name: Validate V14 deployment dependencies
         if: always()
@@ -1966,123 +631,27 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p \
-            dist/diagnostics
-
-          sqlalchemy_found=false
-          typing_extensions_found=false
-          openpyxl_found=false
-          et_xmlfile_found=false
-          reportlab_found=false
-
+          check_file() { find deployment -type f "$@" -print 2>/dev/null | grep -q .; }
+          sqlalchemy=false; typing=false; openpyxl=false; etxml=false; reportlab=false
           if [ -d deployment ]; then
-
-            if find deployment \
-              -type f \
-              -path '*/sqlalchemy/__init__.py' \
-              -print \
-              | grep -q .; then
-              sqlalchemy_found=true
-            fi
-
-            if find deployment \
-              -type f \
-              \( \
-                -name 'typing_extensions.py' \
-                -o -name 'typing_extensions.pyc' \
-              \) \
-              -print \
-              | grep -q .; then
-              typing_extensions_found=true
-            fi
-
-            if find deployment \
-              -type f \
-              -path '*/openpyxl/__init__.py' \
-              -print \
-              | grep -q .; then
-              openpyxl_found=true
-            fi
-
-            if find deployment \
-              -type f \
-              -path '*/et_xmlfile/__init__.py' \
-              -print \
-              | grep -q .; then
-              et_xmlfile_found=true
-            fi
-
-            if find deployment \
-              -type f \
-              -path '*/reportlab/__init__.py' \
-              -print \
-              | grep -q .; then
-              reportlab_found=true
-            fi
+            check_file -path '*/sqlalchemy/__init__.py' && sqlalchemy=true || true
+            check_file \( -name typing_extensions.py -o -name typing_extensions.pyc \) && typing=true || true
+            check_file -path '*/openpyxl/__init__.py' && openpyxl=true || true
+            check_file -path '*/et_xmlfile/__init__.py' && etxml=true || true
+            check_file -path '*/reportlab/__init__.py' && reportlab=true || true
           fi
-
           {
-            echo "SQLALCHEMY_IN_DEPLOYMENT=$sqlalchemy_found"
-            echo "TYPING_EXTENSIONS_IN_DEPLOYMENT=$typing_extensions_found"
-            echo "OPENPYXL_IN_DEPLOYMENT=$openpyxl_found"
-            echo "ET_XMLFILE_IN_DEPLOYMENT=$et_xmlfile_found"
-            echo "REPORTLAB_IN_DEPLOYMENT=$reportlab_found"
-          } \
-            | tee \
-              dist/diagnostics/deployment-validation.txt
-
-          echo \
-            "sqlalchemy_found=$sqlalchemy_found" \
-            >> "$GITHUB_OUTPUT"
-
-          echo \
-            "typing_extensions_found=$typing_extensions_found" \
-            >> "$GITHUB_OUTPUT"
-
-          echo \
-            "openpyxl_found=$openpyxl_found" \
-            >> "$GITHUB_OUTPUT"
-
-          echo \
-            "et_xmlfile_found=$et_xmlfile_found" \
-            >> "$GITHUB_OUTPUT"
-
-          echo \
-            "reportlab_found=$reportlab_found" \
-            >> "$GITHUB_OUTPUT"
-
-          if [ "$sqlalchemy_found" != "true" ]; then
-            echo "SQLAlchemy missing from deployment."
-            exit 1
-          fi
-
-          if [ "$typing_extensions_found" != "true" ]; then
-            echo "typing_extensions missing from deployment."
-            exit 1
-          fi
-
-          if [ "$openpyxl_found" != "true" ]; then
-            echo "openpyxl missing from deployment."
-            exit 1
-          fi
-
-          if [ "$et_xmlfile_found" != "true" ]; then
-            echo "et_xmlfile missing from deployment."
-            exit 1
-          fi
-
-          if [ "$reportlab_found" != "true" ]; then
-            echo "ReportLab missing from deployment."
-            exit 1
-          fi
-
-          echo "V14 DEPLOYMENT VALIDATION PASS."
-
-
-      # ======================================================
-      # APK STAGING
-      # ======================================================
+            echo "SQLALCHEMY_IN_DEPLOYMENT=$sqlalchemy"
+            echo "TYPING_EXTENSIONS_IN_DEPLOYMENT=$typing"
+            echo "OPENPYXL_IN_DEPLOYMENT=$openpyxl"
+            echo "ET_XMLFILE_IN_DEPLOYMENT=$etxml"
+            echo "REPORTLAB_IN_DEPLOYMENT=$reportlab"
+          } | tee dist/diagnostics/deployment-validation.txt
+          echo "sqlalchemy_found=$sqlalchemy" >> "$GITHUB_OUTPUT"
+          echo "typing_found=$typing" >> "$GITHUB_OUTPUT"
+          echo "openpyxl_found=$openpyxl" >> "$GITHUB_OUTPUT"
+          echo "etxml_found=$etxml" >> "$GITHUB_OUTPUT"
+          echo "reportlab_found=$reportlab" >> "$GITHUB_OUTPUT"
 
       - name: Stage and verify V14 APK
         if: always()
@@ -2090,268 +659,54 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-
-          mkdir -p \
-            dist/diagnostics
-
-          mapfile -t apk_candidates < <(
-
-            find \
-              "$GITHUB_WORKSPACE" \
-              "$HOME/.buildozer" \
-              -type f \
-              -name '*.apk' \
-              -size +1M \
-              -newermt "@${BUILD_START_EPOCH}" \
-              -print \
-              2>/dev/null \
-              | sort
-          )
-
-          printf '%s\n' \
-            "${apk_candidates[@]:-}" \
-            > \
-            dist/diagnostics/apk-candidates.txt
-
-          if [ "${#apk_candidates[@]}" -eq 0 ]; then
-
-            {
-              echo "No APK generated during this run."
-              echo "Build exit code: ${{ steps.android_build.outputs.build_exit_code }}"
-            } \
-              > dist/NO_APK_FOUND.txt
-
-            echo "apk_found=false" \
-              >> "$GITHUB_OUTPUT"
-
+          mkdir -p dist/diagnostics
+          mapfile -t candidates < <(find "$GITHUB_WORKSPACE" "$HOME/.buildozer" \
+            -type f -name '*.apk' -size +1M -newermt "@${BUILD_START_EPOCH}" \
+            -print 2>/dev/null | sort)
+          printf '%s\n' "${candidates[@]:-}" > dist/diagnostics/apk-candidates.txt
+          if [ "${#candidates[@]}" -eq 0 ]; then
+            echo "apk_found=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
-          APK=""
-
-          for candidate in "${apk_candidates[@]}"; do
-
-            candidate_basename="$(
-              basename "$candidate"
-            )"
-
-            if [[ "$candidate" == "$GITHUB_WORKSPACE/"* ]] \
-              && [[ "$candidate" != *"/deployment/"* ]] \
-              && [[ "$candidate_basename" == *"$APP_NAME"* ]]; then
-
-              APK="$candidate"
-              break
-            fi
+          apk=""
+          for candidate in "${candidates[@]}"; do
+            if [[ "$candidate" == *"/build/outputs/apk/debug/"* ]]; then apk="$candidate"; break; fi
           done
-
-          if [ -z "$APK" ]; then
-
-            for candidate in "${apk_candidates[@]}"; do
-
-              if [[ "$candidate" == *"/build/outputs/apk/debug/"* ]]; then
-                APK="$candidate"
-                break
-              fi
-            done
+          if [ -z "$apk" ]; then
+            apk="$(printf '%s\n' "${candidates[@]}" | xargs -r stat --printf='%Y %n\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
           fi
-
-          if [ -z "$APK" ]; then
-
-            APK="$(
-              printf '%s\n' \
-                "${apk_candidates[@]}" \
-                | xargs -r stat \
-                    --printf='%Y %n\n' \
-                | sort -nr \
-                | head -n 1 \
-                | cut -d' ' -f2-
-            )"
-          fi
-
-          if [ -z "$APK" ] \
-            || [ ! -f "$APK" ]; then
-
-            echo \
-              "APK selection failed." \
-              > \
-              dist/APK_SELECTION_FAILED.txt
-
-            echo "apk_found=false" \
-              >> "$GITHUB_OUTPUT"
-
+          test -f "$apk"
+          cp "$apk" "dist/$APK_NAME"
+          unzip -t "dist/$APK_NAME" > dist/apk_integrity_test.txt
+          unzip -l "dist/$APK_NAME" > dist/apk_contents.txt
+          sha256sum "dist/$APK_NAME" > dist/SHA256SUMS.txt
+          if ! grep -E "lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)" \
+            dist/apk_contents.txt > dist/apk_required_libraries.txt; then
+            echo "apk_found=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-
-          echo "$APK" \
-            > \
-            dist/diagnostics/selected-apk.txt
-
-          FINAL="dist/$APK_NAME"
-
-          cp \
-            "$APK" \
-            "$FINAL"
-
-          test -s \
-            "$FINAL"
-
-          unzip -t \
-            "$FINAL" \
-            > \
-            dist/apk_integrity_test.txt
-
-          unzip -l \
-            "$FINAL" \
-            > \
-            dist/apk_contents.txt
-
-          sha256sum \
-            "$FINAL" \
-            > \
-            dist/SHA256SUMS.txt
-
-          file \
-            "$FINAL" \
-            > \
-            dist/apk_file_type.txt
-
-          stat \
-            "$FINAL" \
-            > \
-            dist/apk_file_stat.txt
-
-          if ! grep -E \
-            "lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)" \
-            dist/apk_contents.txt \
-            > \
-            dist/apk_required_libraries.txt; then
-
-            echo \
-              "Required ARM64 Qt/Python libraries missing." \
-              > \
-              dist/APK_LIBRARY_VALIDATION_FAILED.txt
-
-            echo "apk_found=false" \
-              >> "$GITHUB_OUTPUT"
-
-            exit 0
-          fi
-
-          if [ "${{ steps.validate_deployment.outputs.sqlalchemy_found }}" != "true" ] \
-            || [ "${{ steps.validate_deployment.outputs.typing_extensions_found }}" != "true" ] \
-            || [ "${{ steps.validate_deployment.outputs.openpyxl_found }}" != "true" ] \
-            || [ "${{ steps.validate_deployment.outputs.et_xmlfile_found }}" != "true" ] \
-            || [ "${{ steps.validate_deployment.outputs.reportlab_found }}" != "true" ]; then
-
-            echo \
-              "Python runtime deployment validation failed." \
-              > \
-              dist/APK_PYTHON_RUNTIME_VALIDATION_FAILED.txt
-
-            echo "apk_found=false" \
-              >> "$GITHUB_OUTPUT"
-
-            exit 0
-          fi
-
-          echo "apk_found=true" \
-            >> "$GITHUB_OUTPUT"
-
-          echo "Selected APK:"
-          echo "$APK"
-
-          echo "SHA256:"
-          cat \
-            dist/SHA256SUMS.txt
-
-
-      # ======================================================
-      # SOURCE MANIFEST
-      # ======================================================
-
-      - name: Generate V14 source SHA256 manifest
-        if: always()
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          find . \
-            -type f \
-            \( \
-              -path './.github/workflows/*.yml' \
-              -o -name '*.py' \
-              -o -name '*.pyproject' \
-              -o -name 'requirements_android.txt' \
-              -o -path './assets/fonts/*.ttf' \
-            \) \
-            -not -path './.git/*' \
-            -not -path './.buildozer/*' \
-            -not -path './deployment/*' \
-            -not -path './dist/*' \
-            -not -path './android-wheels/*' \
-            -not -path './validated-runtime/*' \
-            -not -path './sqlalchemy/*' \
-            -not -path './openpyxl/*' \
-            -not -path './et_xmlfile/*' \
-            -not -path './reportlab/*' \
-            -not -name 'typing_extensions.py' \
-            -print0 \
-            | sort -z \
-            | xargs -0 -r sha256sum \
-            > \
-            dist/SHA256SUMS_SOURCE_V14.txt
-
-
-      # ======================================================
-      # FINAL SUMMARY
-      # ======================================================
+          echo "apk_found=true" >> "$GITHUB_OUTPUT"
 
       - name: Create V14 final build summary
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-
-          APK_FOUND="${{ steps.stage_apk.outputs.apk_found }}"
-
-          BUILD_EXIT_CODE="${{ steps.android_build.outputs.build_exit_code }}"
-
           {
             echo "# Gestiune Iepuri RM V14 Android"
             echo
             echo "- Architecture: arm64-v8a"
-            echo "- PySide6: $PYSIDE_VERSION"
-            echo "- SQLAlchemy: $SQLALCHEMY_VERSION"
-            echo "- typing_extensions: $TYPING_EXTENSIONS_VERSION"
-            echo "- openpyxl: $OPENPYXL_VERSION"
-            echo "- et_xmlfile: $ET_XMLFILE_VERSION"
-            echo "- ReportLab: $REPORTLAB_VERSION"
-            echo "- Android API: $ANDROID_API"
-            echo "- Android min API: $ANDROID_MIN_API"
-            echo "- Android NDK: $ANDROID_NDK_LABEL"
             echo "- Preflight: PASS"
+            echo "- Build exit code: ${{ steps.android_build.outputs.build_exit_code }}"
             echo "- SQLAlchemy deployment: ${{ steps.validate_deployment.outputs.sqlalchemy_found }}"
-            echo "- typing_extensions deployment: ${{ steps.validate_deployment.outputs.typing_extensions_found }}"
+            echo "- typing_extensions deployment: ${{ steps.validate_deployment.outputs.typing_found }}"
             echo "- openpyxl deployment: ${{ steps.validate_deployment.outputs.openpyxl_found }}"
-            echo "- et_xmlfile deployment: ${{ steps.validate_deployment.outputs.et_xmlfile_found }}"
+            echo "- et_xmlfile deployment: ${{ steps.validate_deployment.outputs.etxml_found }}"
             echo "- ReportLab deployment: ${{ steps.validate_deployment.outputs.reportlab_found }}"
-            echo "- Android build exit code: ${BUILD_EXIT_CODE:-not-available}"
-            echo "- APK validated: ${APK_FOUND:-false}"
+            echo "- APK validated: ${{ steps.stage_apk.outputs.apk_found }}"
             echo "- Commit: $GITHUB_SHA"
-            echo "- Run ID: $GITHUB_RUN_ID"
-            echo "- Run attempt: $GITHUB_RUN_ATTEMPT"
-          } \
-            | tee \
-              dist/BUILD_SUMMARY_V14.md
-
-          cat \
-            dist/BUILD_SUMMARY_V14.md \
-            >> "$GITHUB_STEP_SUMMARY"
-
-
-      # ======================================================
-      # UPLOAD
-      # ======================================================
+          } | tee dist/BUILD_SUMMARY_V14.md
+          cat dist/BUILD_SUMMARY_V14.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload V14 APK and diagnostics
         if: always()
@@ -2363,61 +718,17 @@ jobs:
           retention-days: 14
           compression-level: 6
 
-
-      # ======================================================
-      # FINAL GATE
-      # ======================================================
-
       - name: Final V14 build gate
         if: always()
         shell: bash
         run: |
           set -euo pipefail
-
-          if [ "${{ steps.android_build.outputs.build_exit_code }}" != "0" ]; then
-            echo "FAILED: Android build command."
-            exit 1
-          fi
-
-          if [ "${{ steps.validate_deployment.outputs.sqlalchemy_found }}" != "true" ]; then
-            echo "FAILED: SQLAlchemy missing."
-            exit 1
-          fi
-
-          if [ "${{ steps.validate_deployment.outputs.typing_extensions_found }}" != "true" ]; then
-            echo "FAILED: typing_extensions missing."
-            exit 1
-          fi
-
-          if [ "${{ steps.validate_deployment.outputs.openpyxl_found }}" != "true" ]; then
-            echo "FAILED: openpyxl missing."
-            exit 1
-          fi
-
-          if [ "${{ steps.validate_deployment.outputs.et_xmlfile_found }}" != "true" ]; then
-            echo "FAILED: et_xmlfile missing."
-            exit 1
-          fi
-
-          if [ "${{ steps.validate_deployment.outputs.reportlab_found }}" != "true" ]; then
-            echo "FAILED: ReportLab missing."
-            exit 1
-          fi
-
-          if [ "${{ steps.stage_apk.outputs.apk_found }}" != "true" ]; then
-            echo "FAILED: valid APK missing."
-            exit 1
-          fi
-
-          echo
-          echo "============================================================"
+          test "${{ steps.android_build.outputs.build_exit_code }}" = "0"
+          test "${{ steps.validate_deployment.outputs.sqlalchemy_found }}" = "true"
+          test "${{ steps.validate_deployment.outputs.typing_found }}" = "true"
+          test "${{ steps.validate_deployment.outputs.openpyxl_found }}" = "true"
+          test "${{ steps.validate_deployment.outputs.etxml_found }}" = "true"
+          test "${{ steps.validate_deployment.outputs.reportlab_found }}" = "true"
+          test "${{ steps.stage_apk.outputs.apk_found }}" = "true"
           echo "V14 ANDROID BUILD PASS"
-          echo "============================================================"
-          echo
-          echo "SQLAlchemy          PASS"
-          echo "typing_extensions   PASS"
-          echo "openpyxl            PASS"
-          echo "et_xmlfile          PASS"
-          echo "ReportLab           PASS"
-          echo "ARM64 APK           PASS"
-          echo
+
