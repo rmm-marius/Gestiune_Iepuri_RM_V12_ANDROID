@@ -148,9 +148,14 @@ jobs:
           set -euo pipefail
           echo "Vendoring SQLAlchemy $SQLALCHEMY_VERSION into project root..."
           rm -rf sqlalchemy SQLAlchemy-*.dist-info sqlalchemy-*.dist-info
+          # Force source distribution. A normal pip install prefers the CPython
+          # manylinux wheel and would copy x86_64 .so files into the Android project.
+          # SQLAlchemy honors DISABLE_SQLALCHEMY_CEXT while building from source.
           DISABLE_SQLALCHEMY_CEXT=1 python -m pip install \
+            --no-binary SQLAlchemy \
             --no-compile \
             --no-deps \
+            --no-cache-dir \
             --target "$GITHUB_WORKSPACE" \
             "SQLAlchemy==$SQLALCHEMY_VERSION"
 
