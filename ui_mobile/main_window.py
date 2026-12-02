@@ -3,7 +3,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 
-from PySide6.QtCore import Qt, QDate
+from PySide6.QtCore import Qt, QDate, QObject, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -3220,11 +3220,44 @@ class FinancePage(BaseScrollPage):
             self.refresh_all_callback()
 
 
+class ExcelImportWorker(QObject):
+    finished = Signal(dict)
+    failed = Signal(str)
+
+    def __init__(self, path_value):
+        super().__init__()
+        self.path_value = str(path_value)
+
+    def run(self):
+        db = SessionLocal()
+        try:
+            from backend.import_export.excel_importer import RabbitExcelImporter
+            result = RabbitExcelImporter(db).import_file(self.path_value)
+            self.finished.emit({
+                "processed": int(result.processed or 0),
+                "created": int(result.created or 0),
+                "updated": int(result.updated or 0),
+                "pedigree_created": int(result.pedigree_created or 0),
+                "pedigree_linked": int(result.pedigree_linked or 0),
+                "errors": [(int(line), str(message)) for line, message in (result.errors or [])],
+                "warnings": [str(item) for item in (result.warnings or [])],
+            })
+        except Exception as error:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            self.failed.emit(f"{type(error).__name__}: {error}")
+        finally:
+            db.close()
+
+
 class DataToolsPage(BaseScrollPage):
     def __init__(
         self,
         db,
         prepare_restore_callback,
+        refresh_all_callback,
     ):
         super().__init__("Date / Backup / Import / Export")
 
@@ -3232,6 +3265,10 @@ class DataToolsPage(BaseScrollPage):
         self.prepare_restore_callback = (
             prepare_restore_callback
         )
+        self.refresh_all_callback = refresh_all_callback
+        self.excel_import_thread = None
+        self.excel_import_worker = None
+        self.import_excel_button = None
 
         self.status_output = muted(
             "Baza de date este disponibilă."
@@ -3280,14 +3317,17 @@ class DataToolsPage(BaseScrollPage):
             QLabel("Excel")
         )
 
-        import_excel_button = button(
+        self.import_excel_button = button(
             "Importă efectiv + pedigree Excel"
         )
-        import_excel_button.clicked.connect(
+        self.import_excel_button.clicked.connect(
             self.import_excel
         )
+        self.import_excel_button.setEnabled(
+            self.excel_import_thread is None
+        )
         self.content_layout.addWidget(
-            import_excel_button
+            self.import_excel_button
         )
 
         export_excel_button = button(
@@ -3555,87 +3595,102 @@ class DataToolsPage(BaseScrollPage):
             )
 
     def import_excel(self):
+        if self.excel_import_thread is not None:
+            self.set_status("Importul Excel este deja în desfășurare.")
+            return
+
         selected = open_document(
             self,
             "Selectează fișierul Excel",
             "Excel (*.xlsx)",
             ".xlsx",
         )
-
         if not selected:
-            self.set_status(
-                "Importul Excel a fost anulat."
-            )
+            self.set_status("Importul Excel a fost anulat.")
             return
 
-        try:
-            from backend.import_export.excel_importer import (
-                RabbitExcelImporter,
+        selected_path = Path(selected)
+        if not selected_path.is_file():
+            message = "Fișierul Excel selectat nu este disponibil pentru citire."
+            self.set_status(f"EROARE IMPORT EXCEL: {message}")
+            QMessageBox.warning(self, "Import Excel", message)
+            return
+
+        if self.import_excel_button is not None:
+            self.import_excel_button.setEnabled(False)
+            self.import_excel_button.setText("Import Excel în desfășurare...")
+
+        self.set_status(
+            "Se importă fișierul Excel...\n"
+            "Operația poate dura pe telefon."
+        )
+        QApplication.processEvents()
+
+        self.excel_import_thread = QThread(self)
+        self.excel_import_worker = ExcelImportWorker(str(selected_path))
+        self.excel_import_worker.moveToThread(self.excel_import_thread)
+        self.excel_import_thread.started.connect(self.excel_import_worker.run)
+        self.excel_import_worker.finished.connect(self.handle_excel_import_finished)
+        self.excel_import_worker.failed.connect(self.handle_excel_import_failed)
+        self.excel_import_worker.finished.connect(self.excel_import_thread.quit)
+        self.excel_import_worker.failed.connect(self.excel_import_thread.quit)
+        self.excel_import_thread.finished.connect(self.excel_import_worker.deleteLater)
+        self.excel_import_thread.finished.connect(self.handle_excel_thread_finished)
+        self.excel_import_thread.finished.connect(self.excel_import_thread.deleteLater)
+        self.excel_import_thread.start()
+
+    def handle_excel_import_finished(self, payload):
+        errors = payload.get("errors") or []
+        if errors:
+            summary = "Importul Excel s-a încheiat cu erori:\n" + "\n".join(
+                f"Linia {line}: {message}" for line, message in errors[:20]
             )
-
-            importer = RabbitExcelImporter(self.db)
-            result = importer.import_file(selected)
-
-            if result.errors:
-                error_lines = [
-                    f"Linia {line}: {message}"
-                    for line, message in result.errors[:20]
-                ]
-
-                self.set_status(
-                    "Importul Excel conține erori:\n"
-                    + "\n".join(error_lines)
-                )
-                return
-
-            warning_text = ""
-
-            if result.warnings:
-                warning_text = (
-                    "\n\nAvertizări:\n"
-                    + "\n".join(
-                        result.warnings[:10]
-                    )
-                )
-
-            summary = (
-                "Import Excel finalizat.\n"
-                f"Procesate: {result.processed}\n"
-                f"Create: {result.created}\n"
-                f"Actualizate: {result.updated}\n"
-                f"Strămoși pedigree creați: "
-                f"{result.pedigree_created}\n"
-                f"Legături pedigree: "
-                f"{result.pedigree_linked}"
-                f"{warning_text}"
-            )
-
-            log(
-                "EXCEL_IMPORT",
-                (
-                    f"processed={result.processed}|"
-                    f"created={result.created}|"
-                    f"updated={result.updated}"
-                ),
-            )
-
             self.set_status(summary)
+            QMessageBox.warning(self, "Import Excel", summary)
+            return
 
-            QMessageBox.information(
-                self,
-                "Import Excel",
-                summary,
-            )
-        except Exception as error:
+        warnings = payload.get("warnings") or []
+        warning_text = ""
+        if warnings:
+            warning_text = "\n\nAvertizări:\n" + "\n".join(warnings[:10])
+
+        summary = (
+            "Import Excel finalizat.\n"
+            f"Procesate: {payload.get('processed', 0)}\n"
+            f"Create: {payload.get('created', 0)}\n"
+            f"Actualizate: {payload.get('updated', 0)}\n"
+            f"Strămoși pedigree creați: {payload.get('pedigree_created', 0)}\n"
+            f"Legături pedigree: {payload.get('pedigree_linked', 0)}"
+            f"{warning_text}"
+        )
+        log(
+            "EXCEL_IMPORT",
+            f"processed={payload.get('processed', 0)}|"
+            f"created={payload.get('created', 0)}|"
+            f"updated={payload.get('updated', 0)}",
+        )
+        try:
+            self.db.expire_all()
+        except Exception:
+            pass
+        self.refresh_all_callback()
+        self.set_status(summary)
+        QMessageBox.information(self, "Import Excel", summary)
+
+    def handle_excel_import_failed(self, error_text):
+        try:
             self.db.rollback()
-            self.set_status(
-                f"EROARE IMPORT EXCEL: {error}"
-            )
-            message_error(
-                self,
-                "Import Excel",
-                error,
-            )
+        except Exception:
+            pass
+        self.set_status(f"EROARE IMPORT EXCEL: {error_text}")
+        QMessageBox.warning(self, "Import Excel", error_text)
+
+    def handle_excel_thread_finished(self):
+        self.excel_import_worker = None
+        self.excel_import_thread = None
+        if self.import_excel_button is not None:
+            self.import_excel_button.setEnabled(True)
+            self.import_excel_button.setText("Importă efectiv + pedigree Excel")
 
     def export_excel(self):
         try:
@@ -3867,6 +3922,7 @@ class MobileMainWindow(QWidget):
             DataToolsPage(
                 self.db,
                 self.prepare_database_restore,
+                self.refresh_all,
             ),
         )
         self.add_page(
@@ -3970,6 +4026,17 @@ class MobileMainWindow(QWidget):
         engine.dispose()
 
     def closeEvent(self, event):
+        data_page = self.pages.get("data")
+        import_thread = getattr(data_page, "excel_import_thread", None)
+        if import_thread is not None and import_thread.isRunning():
+            QMessageBox.information(
+                self,
+                "Import Excel în desfășurare",
+                "Așteaptă finalizarea importului Excel înainte de a închide aplicația.",
+            )
+            event.ignore()
+            return
+
         try:
             self.db.commit()
         except Exception:
