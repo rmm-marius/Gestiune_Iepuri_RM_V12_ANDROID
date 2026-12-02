@@ -1,0 +1,114 @@
+name: Build Android V12 Full Application arm64
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build-android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      DISABLE_SQLALCHEMY_CEXT: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Linux prerequisites
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y git curl zip unzip file jq openjdk-21-jdk autoconf automake autopoint gettext libtool libtool-bin libltdl-dev m4 cmake ninja-build zlib1g-dev pkg-config libegl1 libgl1 libopengl0 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0
+      - name: Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install host and deployment dependencies
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip setuptools wheel packaging tqdm pkginfo jinja2
+          python -m pip install -r requirements_android.txt
+          command -v pyside6-android-deploy
+          python - <<'PY'
+          import PySide6, sqlalchemy
+          print('PySide6:', PySide6.__version__)
+          print('SQLAlchemy:', sqlalchemy.__version__)
+          PY
+      - name: Validate complete source tree
+        run: |
+          set -euo pipefail
+          python -m compileall -q main.py app_runtime.py backend ui_mobile
+          test -f assets/fonts/DejaVuSans.ttf
+          test -f assets/fonts/DejaVuSans-Bold.ttf
+          python -m json.tool GestiuneIepuriRMV12.pyproject >/dev/null
+          python - <<'PY'
+          import ast
+          from pathlib import Path
+          roots=[Path('main.py'),Path('app_runtime.py'),*Path('backend').rglob('*.py'),*Path('ui_mobile').rglob('*.py')]
+          bad=[]
+          for p in roots:
+              ast.parse(p.read_text(encoding='utf-8-sig'),filename=str(p))
+              if p.name in {'main.py','app_runtime.py','main_window.py'}:
+                  text=p.read_text(encoding='utf-8-sig')
+                  for forbidden in ('reportlab','openpyxl','jnius','PythonActivity'):
+                      if forbidden in text: bad.append(f'{p}: forbidden startup dependency {forbidden}')
+          if bad: raise SystemExit('\n'.join(bad))
+          print('SOURCE VALIDATION: PASS')
+          PY
+      - name: Full application host startup smoke test
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          set -euo pipefail
+          set +e
+          timeout 10s python main.py >v12-host-smoke.log 2>&1
+          rc=$?
+          set -e
+          cat v12-host-smoke.log
+          if grep -qE 'Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError' v12-host-smoke.log; then exit 1; fi
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then exit "$rc"; fi
+      - name: Prepare Android SDK and NDK
+        run: |
+          set -euo pipefail
+          rm -rf "$RUNNER_TEMP/pyside-setup"
+          git clone --depth 1 --branch 6.12 https://code.qt.io/pyside/pyside-setup.git "$RUNNER_TEMP/pyside-setup"
+          python "$RUNNER_TEMP/pyside-setup/tools/cross_compile_android/main.py" --download-only --skip-update --auto-accept-license
+      - name: Download official PySide6 Android arm64 wheels
+        run: |
+          set -euo pipefail
+          mkdir -p android-wheels
+          curl --fail --location --retry 4 --retry-all-errors -o android-wheels/PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl https://download.qt.io/official_releases/QtForPython/pyside6/pyside6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl
+          curl --fail --location --retry 4 --retry-all-errors -o android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl https://download.qt.io/official_releases/QtForPython/shiboken6/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl
+      - name: Build full V12 APK
+        run: |
+          set -euo pipefail
+          rm -rf deployment .buildozer bin
+          rm -f buildozer.spec pysidedeploy.spec
+          pyside6-android-deploy -f -v --keep-deployment-files --name "GestiuneIepuriRMV12" --wheel-pyside="android-wheels/PySide6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl" --wheel-shiboken="android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl" 2>&1 | tee build-v12.log
+          grep -E 'Dist will have name|requirements \(' build-v12.log || true
+      - name: Stage and verify APK
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf dist && mkdir dist
+          cp v12-host-smoke.log dist/ 2>/dev/null || true
+          cp build-v12.log dist/ 2>/dev/null || true
+          cp buildozer.spec dist/ 2>/dev/null || true
+          cp pysidedeploy.spec dist/ 2>/dev/null || true
+          APK="$(find "$GITHUB_WORKSPACE" "$HOME/.buildozer" -type f -name '*.apk' -print 2>/dev/null | sort | head -n 1)"
+          if [ -z "$APK" ] || [ ! -s "$APK" ]; then echo 'NO APK FOUND' >dist/NO_APK_FOUND.txt; exit 1; fi
+          FINAL=dist/Gestiune-Iepuri-RM-V12-arm64-debug.apk
+          cp "$APK" "$FINAL"
+          unzip -t "$FINAL" >dist/apk_integrity_test.txt
+          unzip -l "$FINAL" >dist/apk_contents.txt
+          sha256sum "$FINAL" >dist/SHA256SUMS.txt
+          file "$FINAL" >dist/apk_file_type.txt
+          grep -E 'lib/arm64-v8a/.*(Qt6Core|Qt6Gui|Qt6Widgets|python|PySide|shiboken)' dist/apk_contents.txt >/dev/null
+      - name: Upload V12 APK and diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Gestiune-Iepuri-RM-V12-FULL-arm64
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
