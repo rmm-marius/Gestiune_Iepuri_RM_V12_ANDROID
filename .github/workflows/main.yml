@@ -116,6 +116,104 @@ jobs:
           print("HOST DEPENDENCIES: PASS")
           PYEOF
 
+      - name: Normalize all Python files to UTF-8 without BOM
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "NORMALIZE PYTHON SOURCE ENCODING"
+          echo "======================================"
+
+          python - <<'PYEOF'
+          from pathlib import Path
+
+          files = [
+              Path("main.py"),
+              Path("app_runtime.py"),
+          ]
+
+          files.extend(
+              sorted(
+                  Path("backend").rglob("*.py")
+              )
+          )
+
+          files.extend(
+              sorted(
+                  Path("ui_mobile").rglob("*.py")
+              )
+          )
+
+          converted = []
+
+          for path in files:
+              raw = path.read_bytes()
+
+              had_bom = raw.startswith(
+                  b"\xef\xbb\xbf"
+              )
+
+              text = raw.decode(
+                  "utf-8-sig"
+              )
+
+              path.write_text(
+                  text,
+                  encoding="utf-8",
+                  newline="\n",
+              )
+
+              if had_bom:
+                  converted.append(
+                      str(path)
+                  )
+
+          print("")
+          print(
+              "Python files processed:",
+              len(files),
+          )
+
+          print(
+              "Files with BOM removed:",
+              len(converted),
+          )
+
+          for path in converted:
+              print(
+                  "BOM REMOVED:",
+                  path,
+              )
+
+          remaining_bom = []
+
+          for path in files:
+              raw = path.read_bytes()
+
+              if raw.startswith(
+                  b"\xef\xbb\xbf"
+              ):
+                  remaining_bom.append(
+                      str(path)
+                  )
+
+          if remaining_bom:
+              print("")
+              print(
+                  "ERROR: BOM still present:"
+              )
+
+              for path in remaining_bom:
+                  print(path)
+
+              raise SystemExit(1)
+
+          print("")
+          print(
+              "UTF-8 WITHOUT BOM VALIDATION: PASS"
+          )
+          PYEOF
+
       - name: Validate complete source tree
         run: |
           set -euo pipefail
@@ -148,9 +246,13 @@ jobs:
 
           test -f ui_mobile/__init__.py
 
-          test -f assets/fonts/DejaVuSans.ttf
-          test -f assets/fonts/DejaVuSans-Bold.ttf
+          test -f \
+            assets/fonts/DejaVuSans.ttf
 
+          test -f \
+            assets/fonts/DejaVuSans-Bold.ttf
+
+          echo ""
           echo "Required project structure: PASS"
 
           python -m compileall -q \
@@ -201,7 +303,7 @@ jobs:
           for path in files:
               try:
                   source = path.read_text(
-                      encoding="utf-8-sig"
+                      encoding="utf-8"
                   )
 
                   ast.parse(
@@ -262,6 +364,73 @@ jobs:
           )
           PYEOF
 
+      - name: Verify no BOM remains anywhere
+        run: |
+          set -euo pipefail
+
+          echo "======================================"
+          echo "FINAL BOM CHECK"
+          echo "======================================"
+
+          python - <<'PYEOF'
+          from pathlib import Path
+
+          files = []
+
+          files.extend(
+              sorted(
+                  Path(".").rglob("*.py")
+              )
+          )
+
+          ignored_parts = {
+              ".git",
+              ".buildozer",
+              "deployment",
+              "android-wheels",
+          }
+
+          files = [
+              path
+              for path in files
+              if not any(
+                  part in ignored_parts
+                  for part in path.parts
+              )
+          ]
+
+          failures = []
+
+          for path in files:
+              raw = path.read_bytes()
+
+              if raw.startswith(
+                  b"\xef\xbb\xbf"
+              ):
+                  failures.append(
+                      str(path)
+                  )
+
+          if failures:
+              print(
+                  "UTF-8 BOM detected:"
+              )
+
+              for path in failures:
+                  print(path)
+
+              raise SystemExit(1)
+
+          print(
+              "Files checked:",
+              len(files),
+          )
+
+          print(
+              "NO UTF-8 BOM REMAINS: PASS"
+          )
+          PYEOF
+
       - name: Validate startup dependency boundary
         run: |
           set -euo pipefail
@@ -292,13 +461,14 @@ jobs:
 
           for path in startup_files:
               source = path.read_text(
-                  encoding="utf-8-sig"
+                  encoding="utf-8"
               )
 
               for dependency in forbidden:
                   if dependency in source:
                       problems.append(
-                          "{}: forbidden startup dependency {}".format(
+                          "{}: forbidden startup "
+                          "dependency {}".format(
                               path,
                               dependency,
                           )
@@ -316,7 +486,8 @@ jobs:
               raise SystemExit(1)
 
           print(
-              "STARTUP DEPENDENCY VALIDATION: PASS"
+              "STARTUP DEPENDENCY "
+              "VALIDATION: PASS"
           )
           PYEOF
 
@@ -330,17 +501,17 @@ jobs:
 
           python - <<'PYEOF'
           from backend.database.database import (
-              init_database,
               SessionLocal,
+              init_database,
           )
 
           from backend.database.models import (
+              FinancialRecord,
+              HealthRecord,
+              HerdEvent,
               Rabbit,
               ReproductionRecord,
-              HealthRecord,
               WeightRecord,
-              FinancialRecord,
-              HerdEvent,
           )
 
           from backend.services.rabbit_service import (
@@ -363,17 +534,38 @@ jobs:
               MobileMainWindow,
           )
 
-          print("Database imports: PASS")
-          print("Models imports: PASS")
-          print("Rabbit service import: PASS")
-          print("Reproduction manager import: PASS")
-          print("Health manager import: PASS")
-          print("Breeding engine import: PASS")
-          print("MobileMainWindow import: PASS")
+          print(
+              "Database imports: PASS"
+          )
+
+          print(
+              "Models imports: PASS"
+          )
+
+          print(
+              "Rabbit service import: PASS"
+          )
+
+          print(
+              "Reproduction manager import: PASS"
+          )
+
+          print(
+              "Health manager import: PASS"
+          )
+
+          print(
+              "Breeding engine import: PASS"
+          )
+
+          print(
+              "MobileMainWindow import: PASS"
+          )
 
           print("")
           print(
-              "FULL APPLICATION IMPORT VALIDATION: PASS"
+              "FULL APPLICATION "
+              "IMPORT VALIDATION: PASS"
           )
           PYEOF
 
@@ -388,7 +580,8 @@ jobs:
           echo "V12 FULL APPLICATION HOST SMOKE TEST"
           echo "======================================"
 
-          rm -f v12-host-smoke.log
+          rm -f \
+            v12-host-smoke.log
 
           set +e
 
@@ -404,11 +597,13 @@ jobs:
           echo ""
           echo "===== HOST STARTUP LOG ====="
 
-          cat v12-host-smoke.log \
+          cat \
+            v12-host-smoke.log \
             || true
 
           echo ""
-          echo "Host startup exit code: $rc"
+          echo \
+            "Host startup exit code: $rc"
 
           if grep -qE \
             'Traceback|ImportError|ModuleNotFoundError|SyntaxError|IndentationError' \
@@ -502,7 +697,8 @@ jobs:
             android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl
 
           echo ""
-          echo "===== ANDROID WHEELS ====="
+          echo \
+            "===== ANDROID WHEELS ====="
 
           ls -lh \
             android-wheels
@@ -543,7 +739,8 @@ jobs:
             2>&1 | tee build-v12.log
 
           echo ""
-          echo "===== ANDROID DISTRIBUTION ====="
+          echo \
+            "===== ANDROID DISTRIBUTION ====="
 
           grep -E \
             'Dist will have name|requirements \(' \
@@ -573,7 +770,8 @@ jobs:
             -print \
             2>/dev/null \
             | sort \
-            | tee v12-apk-locations.txt
+            | tee \
+              v12-apk-locations.txt
 
           APK_COUNT="$(
             grep -c '\.apk$' \
@@ -582,9 +780,12 @@ jobs:
           )"
 
           echo ""
-          echo "APK count: $APK_COUNT"
+          echo \
+            "APK count: $APK_COUNT"
 
-          test "$APK_COUNT" -ge 1
+          test \
+            "$APK_COUNT" \
+            -ge 1
 
       - name: Stage V12 build results
         if: always()
@@ -611,7 +812,9 @@ jobs:
           do
 
             if [ -f "$f" ]; then
-              cp "$f" dist/
+              cp \
+                "$f" \
+                dist/
             fi
 
           done
