@@ -328,7 +328,7 @@ class HomePage(BaseScrollPage):
                         f" · Masculi: {male_count}"
                     ),
                 ],
-                lambda: self.navigate_callback("herd"),
+                lambda: self.navigate_callback("herd", "current"),
             )
         )
 
@@ -1078,58 +1078,107 @@ class HerdPage(BaseScrollPage):
             self.refresh
         )
 
-        filter_row = QHBoxLayout()
+        self.status_filter = QComboBox()
+        self.status_filter.addItem(
+            "Toate - efectiv curent",
+            "CURRENT",
+        )
+        self.status_filter.addItem("Activ", "ACTIVE")
+        self.status_filter.addItem(
+            "Reproducție",
+            "BREEDING",
+        )
+        self.status_filter.addItem("Tineret", "YOUNG")
+        self.status_filter.addItem("Istoric", "HISTORY")
+        self.status_filter.currentIndexChanged.connect(
+            self.refresh
+        )
 
         self.sex_filter = QComboBox()
-        self.sex_filter.addItem("Toate", "ALL")
+        self.sex_filter.addItem("Toate sexele", "ALL")
         self.sex_filter.addItem("Femele", "F")
         self.sex_filter.addItem("Masculi", "M")
         self.sex_filter.currentIndexChanged.connect(
             self.refresh
         )
 
-        self.status_filter = QComboBox()
-        self.status_filter.addItem("Toate", "ALL")
-
-        for value in VISIBLE_STATUSES:
-            self.status_filter.addItem(
-                status_text(value),
-                value,
-            )
-
-        self.status_filter.currentIndexChanged.connect(
-            self.refresh
-        )
-
-        filter_row.addWidget(self.sex_filter)
-        filter_row.addWidget(self.status_filter)
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(self.status_filter, 2)
+        filter_row.addWidget(self.sex_filter, 1)
 
         filters.addWidget(self.search_input)
         filters.addLayout(filter_row)
 
+        self.filter_info = muted(
+            "Toate = Activ + Reproducție + Tineret"
+        )
+        filters.addWidget(self.filter_info)
+
         self.root.insertLayout(2, filters)
         self.refresh()
+
+    def current_statuses(self):
+        status_value = self.status_filter.currentData()
+
+        if status_value == "CURRENT":
+            return [
+                "ACTIVE",
+                "BREEDING",
+                "YOUNG",
+            ]
+
+        if status_value == "HISTORY":
+            return [
+                "ARCHIVED",
+                "SOLD",
+                "DEAD",
+                "CULLED",
+            ]
+
+        return [status_value]
 
     def refresh(self):
         clear_layout(self.content_layout)
 
-        status_value = self.status_filter.currentData()
-        statuses = (
-            None
-            if status_value == "ALL"
-            else [status_value]
-        )
+        statuses = self.current_statuses()
+        sex_value = self.sex_filter.currentData()
 
         rows = self.service.search(
             term=self.search_input.text().strip(),
             statuses=statuses,
-            sex=self.sex_filter.currentData(),
+            sex=sex_value,
             include_pedigree=False,
+        )
+
+        status_value = self.status_filter.currentData()
+        labels = {
+            "CURRENT": "Efectiv curent",
+            "ACTIVE": "Activ",
+            "BREEDING": "Reproducție",
+            "YOUNG": "Tineret",
+            "HISTORY": "Istoric",
+        }
+        selected_label = labels.get(
+            status_value,
+            "Efectiv",
+        )
+
+        sex_label = {
+            "ALL": "Toate sexele",
+            "F": "Femele",
+            "M": "Masculi",
+        }.get(sex_value, "Toate sexele")
+
+        self.content_layout.addWidget(
+            create_card(
+                selected_label,
+                f"{len(rows)} animale · {sex_label}",
+            )
         )
 
         if not rows:
             self.content_layout.addWidget(
-                muted("Nu există rezultate.")
+                muted("Nu există rezultate pentru filtrele selectate.")
             )
 
         for rabbit in rows:
@@ -1166,6 +1215,18 @@ class HerdPage(BaseScrollPage):
             self.content_layout.addWidget(card_widget)
 
         self.content_layout.addStretch()
+
+    def show_current_herd(self):
+        set_combo_by_data(
+            self.status_filter,
+            "CURRENT",
+        )
+        set_combo_by_data(
+            self.sex_filter,
+            "ALL",
+        )
+        self.search_input.clear()
+        self.refresh()
 
     def open_details(self, rabbit_id):
         dialog = RabbitDetailsDialog(
@@ -1265,14 +1326,21 @@ class MatingDialog(QDialog):
         self.analyze()
 
     def selected_pair(self):
-        male = self.db.get(
-            Rabbit,
-            self.male_combo.currentData(),
+        male_id = self.male_combo.currentData()
+        female_id = self.female_combo.currentData()
+
+        male = (
+            self.db.get(Rabbit, male_id)
+            if male_id is not None
+            else None
         )
-        female = self.db.get(
-            Rabbit,
-            self.female_combo.currentData(),
+
+        female = (
+            self.db.get(Rabbit, female_id)
+            if female_id is not None
+            else None
         )
+
         return male, female
 
     def analyze(self):
@@ -1522,6 +1590,212 @@ class WeaningDialog(QDialog):
             )
 
 
+class TransferToHerdDialog(QDialog):
+    def __init__(self, db, record, parent=None):
+        super().__init__(parent)
+
+        self.db = db
+        self.record = record
+        self.manager = ReproductionManager(db)
+
+        transferred = (
+            int(record.transferred_males or 0)
+            + int(record.transferred_females or 0)
+        )
+        self.remaining = max(
+            0,
+            int(record.weaned or 0) - transferred,
+        )
+
+        self.setWindowTitle("Transferă puii în efectiv")
+        self.resize(410, 520)
+
+        root = QVBoxLayout(self)
+
+        root.addWidget(
+            create_card(
+                record.litter_id,
+                f"Înțărcați: {int(record.weaned or 0)}",
+                f"Transferați deja: {transferred}",
+                f"Disponibili pentru transfer: {self.remaining}",
+            )
+        )
+
+        form = QFormLayout()
+
+        self.males_spin = QSpinBox()
+        self.males_spin.setRange(0, self.remaining)
+        self.males_spin.valueChanged.connect(
+            self.update_limits
+        )
+
+        self.females_spin = QSpinBox()
+        self.females_spin.setRange(0, self.remaining)
+        self.females_spin.valueChanged.connect(
+            self.update_limits
+        )
+
+        self.cage_input = QLineEdit()
+        self.cage_input.setPlaceholderText(
+            "Exemplu: TINERET-01"
+        )
+
+        self.tattoo_prefix_input = QLineEdit()
+        self.tattoo_prefix_input.setPlaceholderText(
+            "Exemplu: L26-"
+        )
+
+        self.line_input = QLineEdit()
+        self.line_input.setPlaceholderText(
+            "Implicit: YOUNG"
+        )
+
+        form.addRow(
+            "Masculi de transferat",
+            self.males_spin,
+        )
+        form.addRow(
+            "Femele de transferat",
+            self.females_spin,
+        )
+        form.addRow("Cușcă", self.cage_input)
+        form.addRow(
+            "Prefix tatuaj",
+            self.tattoo_prefix_input,
+        )
+        form.addRow("Linie", self.line_input)
+
+        root.addLayout(form)
+
+        self.total_label = muted(
+            "Total selectat: 0"
+        )
+        root.addWidget(self.total_label)
+
+        information = muted(
+            "Puii vor fi creați cu status TINERET, "
+            "data nașterii din fătare, tatăl, mama și "
+            "cuibul de origine completate automat."
+        )
+        information.setWordWrap(True)
+        root.addWidget(information)
+
+        root.addStretch()
+
+        controls = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        controls.button(
+            QDialogButtonBox.StandardButton.Save
+        ).setText("Transferă")
+        controls.accepted.connect(self.transfer)
+        controls.rejected.connect(self.reject)
+        root.addWidget(controls)
+
+        if self.remaining <= 0:
+            controls.button(
+                QDialogButtonBox.StandardButton.Save
+            ).setEnabled(False)
+
+    def update_limits(self):
+        males = self.males_spin.value()
+        females = self.females_spin.value()
+
+        self.males_spin.setMaximum(
+            max(0, self.remaining - females)
+        )
+        self.females_spin.setMaximum(
+            max(0, self.remaining - males)
+        )
+
+        total = (
+            self.males_spin.value()
+            + self.females_spin.value()
+        )
+        self.total_label.setText(
+            f"Total selectat: {total} din {self.remaining} disponibili"
+        )
+
+    def transfer(self):
+        males = self.males_spin.value()
+        females = self.females_spin.value()
+        total = males + females
+
+        if total <= 0:
+            QMessageBox.information(
+                self,
+                "Transfer pui",
+                "Introdu cel puțin un pui pentru transfer.",
+            )
+            return
+
+        confirmed = ask_confirmation(
+            self,
+            "Confirmare transfer",
+            (
+                f"Transferi {total} pui în efectiv?\n\n"
+                f"Masculi: {males}\n"
+                f"Femele: {females}\n"
+                f"Cușcă: {self.cage_input.text().strip() or '-'}"
+            ),
+        )
+
+        if not confirmed:
+            return
+
+        try:
+            created = self.manager.transfer_to_herd(
+                self.record,
+                males,
+                females,
+                Rabbit,
+                cage_code=(
+                    self.cage_input.text().strip()
+                    or None
+                ),
+                tattoo_prefix=(
+                    self.tattoo_prefix_input.text().strip()
+                    or None
+                ),
+                line=(
+                    self.line_input.text().strip()
+                    or None
+                ),
+            )
+
+            created_names = ", ".join(
+                rabbit.name for rabbit in created
+            )
+
+            log(
+                "LITTER_TRANSFER_TO_HERD",
+                (
+                    f"litter={self.record.litter_id}|"
+                    f"males={males}|females={females}|"
+                    f"created={created_names}"
+                ),
+            )
+
+            QMessageBox.information(
+                self,
+                "Transfer finalizat",
+                (
+                    f"Au fost creați {len(created)} pui în efectiv.\n\n"
+                    f"{created_names}"
+                ),
+            )
+            self.accept()
+
+        except Exception as error:
+            self.db.rollback()
+            message_error(
+                self,
+                "Transfer pui",
+                error,
+            )
+
+
 class ReproductionDetailsDialog(QDialog):
     def __init__(
         self,
@@ -1635,6 +1909,45 @@ class ReproductionDetailsDialog(QDialog):
             )
             self.body.addWidget(weaning_button)
 
+        transferred_total = (
+            int(record.transferred_males or 0)
+            + int(record.transferred_females or 0)
+        )
+        remaining = max(
+            0,
+            int(record.weaned or 0) - transferred_total,
+        )
+
+        if record.status in {
+            "INTARCATA",
+            "TRANSFERATI",
+        }:
+            self.body.addWidget(
+                create_card(
+                    "Transfer pui în efectiv",
+                    f"Înțărcați: {int(record.weaned or 0)}",
+                    f"Transferați: {transferred_total}",
+                    f"Disponibili: {remaining}",
+                )
+            )
+
+        if record.status == "INTARCATA" and remaining > 0:
+            transfer_button = button(
+                "Transferă puii în efectiv",
+                True,
+            )
+            transfer_button.clicked.connect(
+                self.transfer_to_herd
+            )
+            self.body.addWidget(transfer_button)
+
+        if record.status == "TRANSFERATI":
+            self.body.addWidget(
+                muted(
+                    "Toți puii înțărcați au fost transferați în efectiv."
+                )
+            )
+
     def register_birth(self):
         record = self.manager.get_record(
             self.record_id
@@ -1668,6 +1981,30 @@ class ReproductionDetailsDialog(QDialog):
         )
 
         if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.refresh()
+            self.refresh_callback()
+
+    def transfer_to_herd(self):
+        record = self.manager.get_record(
+            self.record_id
+        )
+
+        if not record:
+            QMessageBox.warning(
+                self,
+                "Transfer pui",
+                "Înregistrarea de reproducție nu mai există.",
+            )
+            return
+
+        dialog = TransferToHerdDialog(
+            self.db,
+            record,
+            self,
+        )
+
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self.db.expire_all()
             self.refresh()
             self.refresh_callback()
 
@@ -1911,6 +2248,13 @@ class GeneticsPage(QWidget):
 
         root.addWidget(title("Genetică"))
 
+        pair_title = QLabel("Analiză pereche")
+        pair_title.setStyleSheet(
+            "font-size:18px;"
+            "font-weight:700;"
+        )
+        root.addWidget(pair_title)
+
         form = QFormLayout()
 
         self.male_combo = QComboBox()
@@ -1947,6 +2291,7 @@ class GeneticsPage(QWidget):
         self.area.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
+        self.area.setMinimumHeight(220)
 
         self.body = QWidget()
         self.recommendations_layout = QVBoxLayout(
@@ -1956,6 +2301,24 @@ class GeneticsPage(QWidget):
 
         root.addWidget(self.area, 1)
 
+        pedigree_title = QLabel(
+            "Arbore genealogic"
+        )
+        pedigree_title.setStyleSheet(
+            "font-size:18px;"
+            "font-weight:700;"
+            "margin-top:8px;"
+        )
+        root.addWidget(pedigree_title)
+
+        pedigree_form = QFormLayout()
+        self.pedigree_rabbit_combo = QComboBox()
+        pedigree_form.addRow(
+            "Iepure",
+            self.pedigree_rabbit_combo,
+        )
+        root.addLayout(pedigree_form)
+
         pedigree_button = button("Vezi pedigree")
         pedigree_button.clicked.connect(
             self.show_pedigree
@@ -1964,10 +2327,55 @@ class GeneticsPage(QWidget):
 
         self.refresh()
 
+    def fill_pedigree_combo(self, selected_id=None):
+        self.pedigree_rabbit_combo.blockSignals(True)
+        self.pedigree_rabbit_combo.clear()
+        self.pedigree_rabbit_combo.addItem(
+            "Selectează iepurele",
+            None,
+        )
+
+        rabbits = (
+            self.db.query(Rabbit)
+            .order_by(Rabbit.name)
+            .all()
+        )
+
+        for rabbit in rabbits:
+            label = rabbit.name
+            details = []
+
+            if rabbit.tattoo:
+                details.append(rabbit.tattoo)
+
+            details.append(status_text(rabbit.status))
+
+            if rabbit.sex == "F":
+                details.append("Femelă")
+            elif rabbit.sex == "M":
+                details.append("Mascul")
+
+            if details:
+                label += " · " + " · ".join(details)
+
+            self.pedigree_rabbit_combo.addItem(
+                label,
+                rabbit.id,
+            )
+
+        if selected_id is not None:
+            set_combo_by_data(
+                self.pedigree_rabbit_combo,
+                selected_id,
+            )
+
+        self.pedigree_rabbit_combo.blockSignals(False)
+
     def refresh(self):
         selected_male = self.male_combo.currentData()
-        selected_female = (
-            self.female_combo.currentData()
+        selected_female = self.female_combo.currentData()
+        selected_pedigree = (
+            self.pedigree_rabbit_combo.currentData()
         )
 
         fill_rabbit_combo(
@@ -1986,18 +2394,28 @@ class GeneticsPage(QWidget):
             selected_id=selected_female,
         )
 
+        self.fill_pedigree_combo(
+            selected_id=selected_pedigree,
+        )
+
         self.analyze()
 
     def analyze(self):
         clear_layout(self.recommendations_layout)
 
-        male = self.db.get(
-            Rabbit,
-            self.male_combo.currentData(),
+        male_id = self.male_combo.currentData()
+        female_id = self.female_combo.currentData()
+
+        male = (
+            self.db.get(Rabbit, male_id)
+            if male_id is not None
+            else None
         )
-        female = self.db.get(
-            Rabbit,
-            self.female_combo.currentData(),
+
+        female = (
+            self.db.get(Rabbit, female_id)
+            if female_id is not None
+            else None
         )
 
         if not male:
@@ -2052,11 +2470,9 @@ class GeneticsPage(QWidget):
                 "Selectează o femelă pentru analiza perechii."
             )
 
-        recommendations = (
-            self.engine.top_females(
-                male,
-                limit=10,
-            )
+        recommendations = self.engine.top_females(
+            male,
+            limit=10,
         )
 
         for index, row in enumerate(
@@ -2102,18 +2518,30 @@ class GeneticsPage(QWidget):
         self.analyze()
 
     def show_pedigree(self):
+        rabbit_id = (
+            self.pedigree_rabbit_combo.currentData()
+        )
+
+        if rabbit_id is None:
+            QMessageBox.information(
+                self,
+                "Pedigree",
+                "Selectează iepurele pentru care vrei să vezi arborele genealogic.",
+            )
+            return
+
         rabbit = self.db.get(
             Rabbit,
-            self.female_combo.currentData(),
+            rabbit_id,
         )
 
         if not rabbit:
-            rabbit = self.db.get(
-                Rabbit,
-                self.male_combo.currentData(),
+            QMessageBox.warning(
+                self,
+                "Pedigree",
+                "Iepurele selectat nu mai există în baza de date.",
             )
-
-        if not rabbit:
+            self.fill_pedigree_combo()
             return
 
         dialog = PedigreeDialog(
@@ -3175,15 +3603,11 @@ class DataToolsPage(BaseScrollPage):
                 f"Procesate: {result.processed}\n"
                 f"Create: {result.created}\n"
                 f"Actualizate: {result.updated}\n"
-                (
-                    "Strămoși pedigree creați: "
-                    f"{result.pedigree_created}\n"
-                )
-                (
-                    "Legături pedigree: "
-                    f"{result.pedigree_linked}"
-                )
-                + warning_text
+                f"Strămoși pedigree creați: "
+                f"{result.pedigree_created}\n"
+                f"Legături pedigree: "
+                f"{result.pedigree_linked}"
+                f"{warning_text}"
             )
 
             log(
@@ -3501,6 +3925,9 @@ class MobileMainWindow(QWidget):
 
         if callable(refresh_method):
             refresh_method()
+
+        if action == "current" and key == "herd":
+            page.show_current_herd()
 
         if action == "add":
             if key == "herd":
