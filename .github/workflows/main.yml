@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gestiune-iepuri-v14-4-native-gateway-hostqt-fixed-arm64
+  group: gestiune-iepuri-v14-4-native-gateway-hostqt-cpfix-arm64
   cancel-in-progress: false
 
 env:
@@ -40,7 +40,6 @@ jobs:
     name: V14.4 source preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -78,6 +77,7 @@ jobs:
           )
           for file in "${required[@]}"; do
             test -f "$file" || { echo "Missing required file: $file"; exit 1; }
+            echo "[PASS] $file"
           done
           grep -q 'dg_open_document' native/document_gateway/document_gateway.cpp
           grep -q 'QAndroidActivityResultReceiver' native/document_gateway/document_gateway.cpp
@@ -87,7 +87,7 @@ jobs:
           grep -q 'libdocument_gateway.so' ui_mobile/android_file_access.py
           if grep -RniE 'from jnius|import jnius|PythonActivity' \
             ui_mobile native main.py app_runtime.py 2>/dev/null; then
-            echo "Legacy PyJNIus/PythonActivity code is not allowed in V14.4 runtime sources."
+            echo "Legacy PyJNIus/PythonActivity code is not allowed."
             exit 1
           fi
 
@@ -125,12 +125,12 @@ jobs:
             --target preflight-runtime reportlab==4.4.4
           python - <<'PY'
           from pathlib import Path
-          root=Path('preflight-runtime')
-          bad=[]
-          for pattern in ('*.so','*.pyd','*.dll','*.dylib'):
+          root = Path('preflight-runtime')
+          bad = []
+          for pattern in ('*.so', '*.pyd', '*.dll', '*.dylib'):
               bad.extend(root.rglob(pattern))
           if bad:
-              raise SystemExit('Host-native files found:\n'+'\n'.join(map(str,bad)))
+              raise SystemExit('Host-native files found:\n' + '\n'.join(map(str, bad)))
           PY
           python -m compileall -q preflight-runtime
           tar -czf preflight-runtime-v14.4.tar.gz -C preflight-runtime .
@@ -157,7 +157,6 @@ jobs:
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 300
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -197,10 +196,10 @@ jobs:
             ~/.cache/gestiune-iepuri/qt-android-wheels/6.12.0
             ~/Qt/6.12.0/android_arm64_v8a
             ~/Qt/6.12.0/gcc_64
-          key: v14-4-native-${{ runner.os }}-${{ hashFiles('requirements_android.txt', 'native/document_gateway/**', 'ui_mobile/android_file_access.py') }}
+          key: v14-4-native-cpfix-${{ runner.os }}-${{ hashFiles('requirements_android.txt', 'native/document_gateway/**', 'ui_mobile/android_file_access.py') }}
           restore-keys: |
+            v14-4-native-cpfix-${{ runner.os }}-
             v14-4-native-${{ runner.os }}-
-            v14-2-fixed-${{ runner.os }}-
 
       - name: Prepare host build tools
         shell: bash
@@ -228,7 +227,7 @@ jobs:
           command -v buildozer
           command -v aqt
 
-      - name: Download and inject pure Python runtime
+      - name: Download pure Python runtime
         uses: actions/download-artifact@v4
         with:
           name: V14.4-pure-python-runtime
@@ -314,26 +313,26 @@ jobs:
           qt_base="$HOME/Qt/$QT_VERSION"
           host_root="$qt_base/gcc_64"
           android_root="$qt_base/android_arm64_v8a"
-
           if [ ! -x "$host_root/bin/qmake" ]; then
             rm -rf "$host_root"
-            aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64               --outputdir "$HOME/Qt"
+            aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64 \
+              --outputdir "$HOME/Qt"
           fi
-
           if [ ! -x "$android_root/bin/qt-cmake" ]; then
             rm -rf "$android_root"
-            aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a               --outputdir "$HOME/Qt"
+            aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a \
+              --outputdir "$HOME/Qt"
           fi
-
           test -x "$host_root/bin/qmake"
           test -x "$android_root/bin/qt-cmake"
           test -d "$host_root/lib/cmake/Qt6"
           test -d "$android_root/include/QtCore"
-          find "$android_root/lib" -maxdepth 1 -name 'libQt6Core*.so'             -print -quit | grep -q .
-
-          "$host_root/bin/qmake" -query QT_VERSION             | tee dist/diagnostics/qt-host-version.txt
-          "$android_root/bin/qmake" -query QT_VERSION             | tee dist/diagnostics/qt-android-version.txt
-
+          find "$android_root/lib" -maxdepth 1 -name 'libQt6Core*.so' \
+            -print -quit | grep -q .
+          "$host_root/bin/qmake" -query QT_VERSION \
+            | tee dist/diagnostics/qt-host-version.txt
+          "$android_root/bin/qmake" -query QT_VERSION \
+            | tee dist/diagnostics/qt-android-version.txt
           echo "QT_HOST_ROOT=$host_root" >> "$GITHUB_ENV"
           echo "QT_ANDROID_ROOT=$android_root" >> "$GITHUB_ENV"
 
@@ -367,25 +366,21 @@ jobs:
           readelf -h "$gateway" > dist/diagnostics/native-gateway-elf.txt
           readelf -d "$gateway" > dist/diagnostics/native-gateway-dynamic.txt
           file "$gateway" | grep -qi 'ARM aarch64'
+
           gateway_target="native-build/libdocument_gateway.so"
+          gateway_real="$(realpath "$gateway")"
+          gateway_target_real="$(realpath -m "$gateway_target")"
 
-gateway_real="$(realpath "$gateway")"
-gateway_target_real="$(realpath -m "$gateway_target")"
+          if [ "$gateway_real" != "$gateway_target_real" ]; then
+            cp "$gateway" "$gateway_target"
+          fi
 
-if [ "$gateway_real" != "$gateway_target_real" ]; then
-  cp "$gateway" "$gateway_target"
-fi
-
-test -f "$gateway_target"
-
-sha256sum "$gateway_target" \
-  > dist/diagnostics/native-gateway-sha256.txt
-
-echo "gateway_path=$GITHUB_WORKSPACE/$gateway_target" \
-  >> "$GITHUB_OUTPUT"
-
-echo "NATIVE GATEWAY BUILD PASS"
-
+          test -f "$gateway_target"
+          sha256sum "$gateway_target" \
+            > dist/diagnostics/native-gateway-sha256.txt
+          echo "gateway_path=$GITHUB_WORKSPACE/$gateway_target" \
+            >> "$GITHUB_OUTPUT"
+          echo "NATIVE GATEWAY BUILD PASS"
 
       - name: Prepare official PySide Android wheels
         shell: bash
@@ -398,8 +393,10 @@ echo "NATIVE GATEWAY BUILD PASS"
           validate() { python - "$1" <<'PY'
           import sys, zipfile
           from pathlib import Path
-          p=Path(sys.argv[1]); assert p.is_file() and p.stat().st_size>100000
-          with zipfile.ZipFile(p) as z: assert z.testzip() is None
+          p = Path(sys.argv[1])
+          assert p.is_file() and p.stat().st_size > 100000
+          with zipfile.ZipFile(p) as z:
+              assert z.testzip() is None
           PY
           }
           validate "$cache/$pyside" || curl --fail -L --retry 5 \
@@ -441,29 +438,29 @@ echo "NATIVE GATEWAY BUILD PASS"
           python - <<'PY'
           from pathlib import Path
           import re
-          p=Path('buildozer.spec')
-          text=p.read_text(encoding='utf-8')
-          # Remove all legacy document-bridge settings if present.
-          reject=('android.entrypoint','android.activity_class_name','android.add_src')
-          lines=[]
+          p = Path('buildozer.spec')
+          text = p.read_text(encoding='utf-8')
+          reject = ('android.entrypoint', 'android.activity_class_name', 'android.add_src')
+          lines = []
           for line in text.splitlines():
-              stripped=line.strip()
-              if any(stripped.startswith(key+' =') for key in reject):
+              stripped = line.strip()
+              if any(stripped.startswith(key + ' =') for key in reject):
                   continue
               lines.append(line)
-          text='\n'.join(lines)+'\n'
-          key='android.add_libs_arm64_v8a'
-          value='native-build/libdocument_gateway.so'
-          pattern=re.compile(rf'(?m)^#?\s*{re.escape(key)}\s*=.*$')
-          replacement=f'{key} = {value}'
+          text = '\n'.join(lines) + '\n'
+          key = 'android.add_libs_arm64_v8a'
+          value = 'native-build/libdocument_gateway.so'
+          pattern = re.compile(rf'(?m)^#?\s*{re.escape(key)}\s*=.*$')
+          replacement = f'{key} = {value}'
           if pattern.search(text):
-              text=pattern.sub(replacement,text,count=1)
+              text = pattern.sub(replacement, text, count=1)
           else:
-              pos=text.find('[app]')
-              if pos<0: raise SystemExit('[app] section missing')
-              pos=text.find('\n',pos)+1
-              text=text[:pos]+replacement+'\n'+text[pos:]
-          p.write_text(text,encoding='utf-8')
+              pos = text.find('[app]')
+              if pos < 0:
+                  raise SystemExit('[app] section missing')
+              pos = text.find('\n', pos) + 1
+              text = text[:pos] + replacement + '\n' + text[pos:]
+          p.write_text(text, encoding='utf-8')
           PY
           cp buildozer.spec dist/diagnostics/buildozer-after-native.spec
           grep -n '^android.add_libs_arm64_v8a' buildozer.spec \
@@ -477,7 +474,6 @@ echo "NATIVE GATEWAY BUILD PASS"
         shell: bash
         run: |
           set -uo pipefail
-          # The initial distribution did not know about the extra library.
           rm -rf .buildozer/android/platform/build-arm64-v8a/dists/GestiuneIepuriRMV14
           set +e
           buildozer -v android debug 2>&1 | tee build-v14.4-final.log
@@ -512,6 +508,7 @@ echo "NATIVE GATEWAY BUILD PASS"
           if [ "${#apks[@]}" -eq 0 ]; then
             echo "found=false" >> "$GITHUB_OUTPUT"
             echo "gateway=false" >> "$GITHUB_OUTPUT"
+            echo "legacy=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           apk="$(printf '%s\n' "${apks[@]}" | xargs -r stat --printf='%Y %n\n' \
@@ -525,7 +522,6 @@ echo "NATIVE GATEWAY BUILD PASS"
           else
             gateway=false
           fi
-          # Reject the two abandoned bridge approaches in the final APK inventory.
           if unzip -l "dist/$APK_NAME" | grep -qiE 'jnius|AndroidDocumentBridge'; then
             legacy=true
           else
@@ -542,7 +538,7 @@ echo "NATIVE GATEWAY BUILD PASS"
         run: |
           set -euo pipefail
           {
-            echo '# Gestiune Iepuri RM V14.4 Native Qt SAF Gateway - Host Qt Fixed'
+            echo '# Gestiune Iepuri RM V14.4 Native Qt SAF Gateway - Host Qt CP-Fix'
             echo "- Native gateway CMake build: ${{ steps.native.outcome }}"
             echo "- Initial PySide deploy exit: ${{ steps.initial.outputs.exit_code }}"
             echo "- Final application rebuild exit: ${{ steps.final_build.outputs.exit_code }}"
@@ -572,5 +568,5 @@ echo "NATIVE GATEWAY BUILD PASS"
           test "${{ steps.apk.outputs.found }}" = "true"
           test "${{ steps.apk.outputs.gateway }}" = "true"
           test "${{ steps.apk.outputs.legacy }}" = "false"
-          echo 'V14.4 NATIVE QT SAF GATEWAY HOST-QT FIXED BUILD PASS'
+          echo 'V14.4 NATIVE QT SAF GATEWAY HOST-QT CP-FIX BUILD PASS'
 
