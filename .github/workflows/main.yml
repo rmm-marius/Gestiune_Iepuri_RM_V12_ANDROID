@@ -1,4 +1,4 @@
-name: Build Android V14.4 Native Qt SAF Gateway arm64
+name: Build Android V14.4 Native Qt SAF Gateway arm64 FIXED
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gestiune-iepuri-v14-4-native-gateway-arm64
+  group: gestiune-iepuri-v14-4-native-gateway-fixed-arm64
   cancel-in-progress: false
 
 env:
@@ -66,30 +66,82 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          required=(
-            main.py
-            app_runtime.py
-            requirements_android.txt
-            ui_mobile/main_window.py
-            ui_mobile/android_file_access.py
-            native/document_gateway/CMakeLists.txt
-            native/document_gateway/document_gateway.h
-            native/document_gateway/document_gateway.cpp
-          )
-          for file in "${required[@]}"; do
-            test -f "$file" || { echo "Missing required file: $file"; exit 1; }
-          done
-          grep -q 'dg_open_document' native/document_gateway/document_gateway.cpp
-          grep -q 'QAndroidActivityResultReceiver' native/document_gateway/document_gateway.cpp
-          grep -q 'QtAndroidPrivate::startActivity' native/document_gateway/document_gateway.cpp
-          grep -q 'openInputStream' native/document_gateway/document_gateway.cpp
-          grep -q 'openOutputStream' native/document_gateway/document_gateway.cpp
-          grep -q 'libdocument_gateway.so' ui_mobile/android_file_access.py
-          if grep -RniE 'from jnius|import jnius|PythonActivity' \
-            ui_mobile native main.py app_runtime.py 2>/dev/null; then
-            echo "Legacy PyJNIus/PythonActivity code is not allowed in V14.4 runtime sources."
+          failed=0
+
+          check_file() {
+            local file="$1"
+            if [ -f "$file" ]; then
+              echo "[PASS] FILE $file"
+            else
+              echo "[FAIL] MISSING FILE $file"
+              failed=1
+            fi
+          }
+
+          check_marker() {
+            local file="$1"
+            local marker="$2"
+            local label="$3"
+            if grep -Fq -- "$marker" "$file" 2>/dev/null; then
+              echo "[PASS] MARKER $label"
+            else
+              echo "[FAIL] MARKER $label"
+              echo "       file=$file"
+              echo "       expected=$marker"
+              failed=1
+            fi
+          }
+
+          echo "=== REQUIRED FILES ==="
+          check_file main.py
+          check_file app_runtime.py
+          check_file requirements_android.txt
+          check_file ui_mobile/main_window.py
+          check_file ui_mobile/android_file_access.py
+          check_file native/document_gateway/CMakeLists.txt
+          check_file native/document_gateway/document_gateway.h
+          check_file native/document_gateway/document_gateway.cpp
+
+          echo
+          echo "=== C++ GATEWAY MARKERS ==="
+          if [ -f native/document_gateway/document_gateway.cpp ]; then
+            check_marker native/document_gateway/document_gateway.cpp 'dg_open_document' 'dg_open_document'
+            check_marker native/document_gateway/document_gateway.cpp 'QAndroidActivityResultReceiver' 'QAndroidActivityResultReceiver'
+            check_marker native/document_gateway/document_gateway.cpp 'QtAndroidPrivate::startActivity' 'QtAndroidPrivate::startActivity'
+            check_marker native/document_gateway/document_gateway.cpp 'openInputStream' 'openInputStream'
+            check_marker native/document_gateway/document_gateway.cpp 'openOutputStream' 'openOutputStream'
+          else
+            echo "[SKIP] gateway marker checks because document_gateway.cpp is missing"
+          fi
+
+          echo
+          echo "=== PYTHON ADAPTER MARKERS ==="
+          if [ -f ui_mobile/android_file_access.py ]; then
+            check_marker ui_mobile/android_file_access.py 'libdocument_gateway.so' 'libdocument_gateway.so loader'
+            check_marker ui_mobile/android_file_access.py 'dg_open_document' 'Python dg_open_document binding'
+            check_marker ui_mobile/android_file_access.py 'dg_create_document' 'Python dg_create_document binding'
+          else
+            echo "[SKIP] Python adapter marker checks because android_file_access.py is missing"
+          fi
+
+          echo
+          echo "=== LEGACY RUNTIME SCAN ==="
+          legacy_matches="$(grep -RniE --include='*.py' --include='*.cpp' --include='*.h' 'from[[:space:]]+jnius|import[[:space:]]+jnius|PythonActivity' ui_mobile native main.py app_runtime.py 2>/dev/null || true)"
+          if [ -n "$legacy_matches" ]; then
+            echo "[FAIL] LEGACY PyJNIus/PythonActivity references found:"
+            printf '%s\n' "$legacy_matches"
+            failed=1
+          else
+            echo "[PASS] no PyJNIus/PythonActivity runtime references"
+          fi
+
+          echo
+          echo "=== SOURCE PREFLIGHT RESULT ==="
+          if [ "$failed" -ne 0 ]; then
+            echo "SOURCE PREFLIGHT FAILED"
             exit 1
           fi
+          echo "SOURCE PREFLIGHT PASS"
 
       - name: Compile Python and smoke test host application
         shell: bash
