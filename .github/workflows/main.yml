@@ -1,4 +1,4 @@
-name: Build Android V14.4 Native Qt SAF Gateway arm64 HOST-QT FIXED
+name: Build Android V14.4 Native Qt SAF Gateway arm64 HOST-QT CP-FIX
 
 on:
   workflow_dispatch:
@@ -367,11 +367,25 @@ jobs:
           readelf -h "$gateway" > dist/diagnostics/native-gateway-elf.txt
           readelf -d "$gateway" > dist/diagnostics/native-gateway-dynamic.txt
           file "$gateway" | grep -qi 'ARM aarch64'
-          cp "$gateway" native-build/libdocument_gateway.so
-          sha256sum native-build/libdocument_gateway.so \
-            > dist/diagnostics/native-gateway-sha256.txt
-          echo "gateway_path=$GITHUB_WORKSPACE/native-build/libdocument_gateway.so" \
-            >> "$GITHUB_OUTPUT"
+          gateway_target="native-build/libdocument_gateway.so"
+
+gateway_real="$(realpath "$gateway")"
+gateway_target_real="$(realpath -m "$gateway_target")"
+
+if [ "$gateway_real" != "$gateway_target_real" ]; then
+  cp "$gateway" "$gateway_target"
+fi
+
+test -f "$gateway_target"
+
+sha256sum "$gateway_target" \
+  > dist/diagnostics/native-gateway-sha256.txt
+
+echo "gateway_path=$GITHUB_WORKSPACE/$gateway_target" \
+  >> "$GITHUB_OUTPUT"
+
+echo "NATIVE GATEWAY BUILD PASS"
+
 
       - name: Prepare official PySide Android wheels
         shell: bash
