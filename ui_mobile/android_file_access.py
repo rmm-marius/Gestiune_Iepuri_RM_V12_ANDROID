@@ -1,17 +1,21 @@
 from pathlib import Path
-import ctypes
 import os
 import shutil
 import sys
 import tempfile
 import time
+import uuid
 
-from PySide6.QtCore import QEventLoop, QTimer
+from PySide6.QtCore import QCoreApplication, QEventLoop, QFile, QIODevice, QTimer
 from PySide6.QtWidgets import QFileDialog
 
 
 TEMP_ROOT = Path(tempfile.gettempdir()) / "GestiuneIepuriRM"
 TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+
+ANDROID_BRIDGE_CLASS = (
+    "org.qtproject.example.gestiuneiepuri.AndroidDocumentBridge"
+)
 
 MIME_BY_SUFFIX = {
     ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -19,14 +23,6 @@ MIME_BY_SUFFIX = {
     ".db": "application/octet-stream",
     ".sqlite": "application/octet-stream",
 }
-
-STATE_IDLE = 0
-STATE_PENDING = 1
-STATE_SUCCESS = 2
-STATE_CANCELLED = 3
-STATE_FAILED = 4
-
-_LIBRARY = None
 
 
 def is_android():
@@ -37,97 +33,60 @@ def is_android():
     )
 
 
-def _mime_for_suffix(suffix):
+def is_content_uri(value):
+    return str(value or "").startswith("content://")
+
+
+def mime_for_suffix(suffix):
     return MIME_BY_SUFFIX.get(
         str(suffix or "").lower(),
         "application/octet-stream",
     )
 
 
-def _load_gateway():
-    global _LIBRARY
-
-    if _LIBRARY is not None:
-        return _LIBRARY
-
-    candidates = [
-        "libdocument_gateway.so",
-        str(Path(__file__).resolve().parent / "libdocument_gateway.so"),
-    ]
-
-    last_error = None
-
-    for candidate in candidates:
-        try:
-            library = ctypes.CDLL(candidate)
-            break
-        except OSError as error:
-            last_error = error
-    else:
+def _get_bridge():
+    try:
+        from jnius import autoclass
+    except Exception as error:
         raise RuntimeError(
-            "Biblioteca Android libdocument_gateway.so nu a putut fi încărcată. "
-            "Verifică integrarea CMake și APK-ul."
-        ) from last_error
+            "Bridge-ul Android SAF necesită pyjnius în APK. "
+            "Adaugă pyjnius în requirements-ul python-for-android."
+        ) from error
 
-    library.dg_open_document.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
-    library.dg_open_document.restype = ctypes.c_int
+    try:
+        bridge = autoclass(ANDROID_BRIDGE_CLASS)
+    except Exception as error:
+        raise RuntimeError(
+            "AndroidDocumentBridge.java nu este disponibil în APK "
+            f"sub numele {ANDROID_BRIDGE_CLASS}."
+        ) from error
 
-    library.dg_create_document.argtypes = [
-        ctypes.c_char_p,
-        ctypes.c_char_p,
-        ctypes.c_char_p,
-    ]
-    library.dg_create_document.restype = ctypes.c_int
+    if not bridge.isBridgeAvailable():
+        raise RuntimeError(
+            "Activitatea AndroidDocumentBridge nu este activă. "
+            "AndroidManifest.xml trebuie să folosească această activitate."
+        )
 
-    library.dg_state.argtypes = []
-    library.dg_state.restype = ctypes.c_int
-
-    library.dg_bytes_copied.argtypes = []
-    library.dg_bytes_copied.restype = ctypes.c_longlong
-
-    for name in (
-        "dg_local_path",
-        "dg_uri",
-        "dg_display_name",
-        "dg_error",
-    ):
-        function = getattr(library, name)
-        function.argtypes = []
-        function.restype = ctypes.c_char_p
-
-    library.dg_clear.argtypes = []
-    library.dg_clear.restype = None
-
-    _LIBRARY = library
-    return library
+    return bridge
 
 
-def _decode(value):
-    if not value:
-        return ""
-    return value.decode("utf-8", errors="replace")
-
-
-def _wait_for_result(library, timeout_seconds=300):
+def _wait_for_bridge(bridge, timeout_seconds=300):
+    deadline = time.monotonic() + float(timeout_seconds)
     loop = QEventLoop()
     timer = QTimer()
     timer.setInterval(100)
-    deadline = time.monotonic() + float(timeout_seconds)
-    timed_out = {"value": False}
+
+    state = {
+        "timed_out": False,
+    }
 
     def poll():
-        state = int(library.dg_state())
-
-        if state in (
-            STATE_SUCCESS,
-            STATE_CANCELLED,
-            STATE_FAILED,
-        ):
+        if bridge.isCompleted():
             loop.quit()
             return
 
         if time.monotonic() >= deadline:
-            timed_out["value"] = True
+            state["timed_out"] = True
             loop.quit()
 
     timer.timeout.connect(poll)
@@ -136,100 +95,105 @@ def _wait_for_result(library, timeout_seconds=300):
     loop.exec()
     timer.stop()
 
-    if timed_out["value"]:
-        library.dg_clear()
+    if state["timed_out"]:
+        bridge.clearResult()
         raise TimeoutError(
             "Android DocumentsUI nu a finalizat operația în intervalul permis."
         )
 
-    state = int(library.dg_state())
-
-    if state == STATE_CANCELLED:
-        library.dg_clear()
+    if bridge.wasCancelled():
+        bridge.clearResult()
         return None
 
-    if state == STATE_FAILED:
-        error = _decode(library.dg_error())
-        library.dg_clear()
-        raise OSError(error or "Operația Android SAF a eșuat.")
+    error_text = str(bridge.getErrorMessage() or "")
 
-    if state != STATE_SUCCESS:
-        library.dg_clear()
-        raise OSError(f"Stare Android SAF neașteptată: {state}")
+    if error_text:
+        bridge.clearResult()
+        raise OSError(error_text)
 
     result = {
-        "path": _decode(library.dg_local_path()),
-        "uri": _decode(library.dg_uri()),
-        "name": _decode(library.dg_display_name()),
-        "bytes": int(library.dg_bytes_copied()),
+        "path": str(bridge.getResultPath() or ""),
+        "uri": str(bridge.getResultUri() or ""),
+        "name": str(bridge.getResultName() or ""),
+        "bytes": int(bridge.getBytesCopied() or 0),
     }
-    library.dg_clear()
+
+    bridge.clearResult()
     return result
 
 
-def _android_open_document(suffix):
-    library = _load_gateway()
-    mime_type = _mime_for_suffix(suffix)
+def _android_open_document(suffix, timeout_seconds=300):
+    bridge = _get_bridge()
+    mime_type = mime_for_suffix(suffix)
 
-    started = library.dg_open_document(
-        mime_type.encode("utf-8"),
-        str(suffix or "").encode("utf-8"),
-    )
-
-    if started != 1:
-        error = _decode(library.dg_error())
-        library.dg_clear()
+    if not bridge.requestOpenDocument(
+        mime_type,
+        str(suffix or ""),
+    ):
         raise RuntimeError(
-            error or "Nu am putut porni selectorul Android pentru deschidere."
+            "AndroidDocumentBridge nu a putut porni ACTION_OPEN_DOCUMENT."
         )
 
-    result = _wait_for_result(library)
+    result = _wait_for_bridge(
+        bridge,
+        timeout_seconds=timeout_seconds,
+    )
 
     if result is None:
         return ""
 
     local_path = Path(result["path"])
+    copied_bytes = result["bytes"]
 
     if (
-        result["bytes"] <= 0
+        copied_bytes <= 0
         or not local_path.is_file()
-        or local_path.stat().st_size != result["bytes"]
+        or local_path.stat().st_size != copied_bytes
     ):
         raise OSError(
-            "Fișierul Android nu a fost copiat complet în cache-ul aplicației."
+            "Documentul Android nu a fost copiat complet în spațiul privat "
+            "al aplicației."
         )
 
     return str(local_path)
 
 
-def _android_save_document(source_path, suggested_name):
+def _android_save_document(
+    source_path,
+    suggested_name,
+    suffix,
+    timeout_seconds=300,
+):
     source_path = Path(source_path)
 
     if not source_path.is_file():
-        raise FileNotFoundError(str(source_path))
+        raise OSError(
+            f"Fișierul local de export nu există: {source_path}"
+        )
 
     source_size = source_path.stat().st_size
 
     if source_size <= 0:
-        raise OSError("Fișierul local are 0 bytes.")
-
-    library = _load_gateway()
-    mime_type = _mime_for_suffix(source_path.suffix)
-
-    started = library.dg_create_document(
-        str(source_path).encode("utf-8"),
-        mime_type.encode("utf-8"),
-        str(suggested_name).encode("utf-8"),
-    )
-
-    if started != 1:
-        error = _decode(library.dg_error())
-        library.dg_clear()
-        raise RuntimeError(
-            error or "Nu am putut porni selectorul Android pentru salvare."
+        raise OSError(
+            "Fișierul local de export are 0 bytes. Salvarea este oprită."
         )
 
-    result = _wait_for_result(library)
+    bridge = _get_bridge()
+    mime_type = mime_for_suffix(suffix)
+
+    if not bridge.requestCreateDocument(
+        str(source_path),
+        mime_type,
+        str(suggested_name),
+    ):
+        raise RuntimeError(
+            "AndroidDocumentBridge nu a putut porni ACTION_CREATE_DOCUMENT."
+        )
+
+    result = _wait_for_bridge(
+        bridge,
+        timeout_seconds=timeout_seconds,
+    )
 
     if result is None:
         return ""
@@ -240,7 +204,88 @@ def _android_save_document(source_path, suggested_name):
             f"{result['bytes']}/{source_size} bytes."
         )
 
-    return result["uri"] or result["name"]
+    return result["uri"] or result["path"]
+
+
+def _write_all(device, data):
+    total = 0
+    size = len(data)
+
+    while total < size:
+        chunk = data.mid(total) if hasattr(data, "mid") else data[total:]
+        written = device.write(chunk)
+
+        if written is None or int(written) <= 0:
+            raise OSError(
+                device.errorString()
+                or "Document provider returned a zero-byte write."
+            )
+
+        total += int(written)
+
+    return total
+
+
+def copy_qt(source, destination):
+    source_file = QFile(str(source))
+    destination_file = QFile(str(destination))
+
+    if not source_file.open(QIODevice.OpenModeFlag.ReadOnly):
+        raise OSError(
+            source_file.errorString()
+            or f"Nu pot deschide sursa: {source}"
+        )
+
+    total_read = 0
+    total_written = 0
+
+    try:
+        if not destination_file.open(
+            QIODevice.OpenModeFlag.WriteOnly
+            | QIODevice.OpenModeFlag.Truncate
+        ):
+            raise OSError(
+                destination_file.errorString()
+                or f"Nu pot deschide destinația: {destination}"
+            )
+
+        try:
+            while True:
+                data = source_file.read(256 * 1024)
+
+                if not data:
+                    break
+
+                total_read += len(data)
+                total_written += _write_all(
+                    destination_file,
+                    data,
+                )
+
+            if not destination_file.flush():
+                raise OSError(
+                    destination_file.errorString()
+                    or "Nu am putut finaliza scrierea documentului."
+                )
+
+        finally:
+            destination_file.close()
+
+    finally:
+        source_file.close()
+
+    if total_read <= 0:
+        raise OSError(
+            "Fișierul sursă are 0 bytes. Operația a fost oprită."
+        )
+
+    if total_written != total_read:
+        raise OSError(
+            "Copiere incompletă: "
+            f"citiți {total_read} bytes, scriși {total_written} bytes."
+        )
+
+    return total_written
 
 
 def materialize_document(value, suffix):
@@ -249,12 +294,28 @@ def materialize_document(value, suffix):
     if not value:
         return ""
 
-    if value.startswith("content://"):
+    if not is_content_uri(value):
+        return value
+
+    TEMP_ROOT.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    destination = TEMP_ROOT / f"open_{uuid.uuid4().hex}{suffix}"
+    written = copy_qt(value, destination)
+
+    if written <= 0 or not destination.is_file():
         raise OSError(
-            "URI-ul content:// trebuie procesat de gateway-ul C++ înainte de Python."
+            "Documentul Android nu a putut fi copiat în spațiul privat."
         )
 
-    return value
+    if destination.stat().st_size != written:
+        raise OSError(
+            "Dimensiunea documentului copiat nu corespunde cu datele citite."
+        )
+
+    return str(destination)
 
 
 def open_document(
@@ -264,8 +325,6 @@ def open_document(
     suffix,
     defer_content_copy=False,
 ):
-    del defer_content_copy
-
     if is_android():
         return _android_open_document(suffix)
 
@@ -275,7 +334,16 @@ def open_document(
         "",
         file_filter,
     )
-    return str(value or "")
+
+    value = str(value or "")
+
+    if not value:
+        return ""
+
+    if defer_content_copy and is_content_uri(value):
+        return value
+
+    return materialize_document(value, suffix)
 
 
 def save_document(
@@ -288,15 +356,24 @@ def save_document(
     source_path = Path(source_path)
 
     if not source_path.is_file():
-        raise FileNotFoundError(str(source_path))
+        raise OSError(
+            f"Fișierul de export nu există: {source_path}"
+        )
 
-    if source_path.stat().st_size <= 0:
-        raise OSError("Fișierul local are 0 bytes.")
+    source_size = source_path.stat().st_size
+
+    if source_size <= 0:
+        raise OSError(
+            "Fișierul generat are 0 bytes. Salvarea a fost oprită."
+        )
+
+    suffix = source_path.suffix
 
     if is_android():
         return _android_save_document(
             source_path,
             suggested_name,
+            suffix,
         )
 
     value, _ = QFileDialog.getSaveFileName(
@@ -306,15 +383,32 @@ def save_document(
         file_filter,
     )
 
+    value = str(value or "")
+
     if not value:
         return ""
 
     destination = Path(value)
-    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.parent.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
     shutil.copy2(source_path, destination)
-    return str(destination)
+
+    if (
+        not destination.is_file()
+        or destination.stat().st_size != source_size
+    ):
+        raise OSError(
+            "Fișierul exportat nu a fost copiat complet."
+        )
+
+    return value
 
 
 def temp_file(name):
-    TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+    TEMP_ROOT.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
     return TEMP_ROOT / name
