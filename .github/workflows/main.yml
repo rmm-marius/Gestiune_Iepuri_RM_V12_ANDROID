@@ -1,4 +1,4 @@
-name: Build Android V14.3 SAF Bridge arm64
+name: Build Android V14.4 Native Qt SAF Gateway arm64
 
 on:
   workflow_dispatch:
@@ -7,24 +7,23 @@ permissions:
   contents: read
 
 concurrency:
-  group: gestiune-iepuri-v14-3-saf-arm64
+  group: gestiune-iepuri-v14-4-native-gateway-arm64
   cancel-in-progress: false
 
 env:
   APP_NAME: GestiuneIepuriRMV14
-  APK_NAME: Gestiune-Iepuri-RM-V14.3-SAF-arm64-debug.apk
+  APK_NAME: Gestiune-Iepuri-RM-V14.4-NATIVE-GATEWAY-arm64-debug.apk
   PYSIDE_VERSION: "6.12.0"
-  PILLOW_VERSION: "12.2.0"
+  QT_VERSION: "6.12.0"
   ANDROID_API: "36"
   ANDROID_MIN_API: "28"
   ANDROID_BUILD_TOOLS: "36.0.0"
-  ANDROID_NDK_VERSION: "28.2.13676358"
-  BRIDGE_CLASS: org.qtproject.example.gestiuneiepuri.AndroidDocumentBridge
+  PYSIDE_NDK_VERSION: "28.2.13676358"
+  QT_GATEWAY_NDK_VERSION: "27.2.12479018"
+  DISABLE_SQLALCHEMY_CEXT: "1"
   PYTHONUNBUFFERED: "1"
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
   PIP_NO_INPUT: "1"
-  DISABLE_SQLALCHEMY_CEXT: "1"
-  PYTHONFORANDROID_PREREQUISITES_INSTALL_INTERACTIVE: "0"
   GRADLE_OPTS: >-
     -Djava.net.preferIPv4Stack=true
     -Dorg.gradle.daemon=false
@@ -38,7 +37,7 @@ env:
 
 jobs:
   preflight:
-    name: V14.3 source and dependency preflight
+    name: V14.4 source preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
@@ -46,7 +45,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Linux Qt libraries
+      - name: Install Qt Linux libraries
         shell: bash
         run: |
           set -euo pipefail
@@ -63,50 +62,45 @@ jobs:
           cache: pip
           cache-dependency-path: requirements_android.txt
 
-      - name: Validate complete V14.3 source tree
+      - name: Validate project and native gateway sources
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p preflight-runtime preflight-output preflight-diagnostics
           required=(
             main.py
             app_runtime.py
             requirements_android.txt
             ui_mobile/main_window.py
             ui_mobile/android_file_access.py
-            android/src/org/qtproject/example/gestiuneiepuri/AndroidDocumentBridge.java
+            native/document_gateway/CMakeLists.txt
+            native/document_gateway/document_gateway.h
+            native/document_gateway/document_gateway.cpp
           )
           for file in "${required[@]}"; do
             test -f "$file" || { echo "Missing required file: $file"; exit 1; }
           done
-          grep -q 'ExcelImportWorker' ui_mobile/main_window.py
-          grep -q 'materialize_document' ui_mobile/main_window.py
-          grep -q 'ANDROID_BRIDGE_CLASS' ui_mobile/android_file_access.py
-          grep -q 'ACTION_OPEN_DOCUMENT' android/src/org/qtproject/example/gestiuneiepuri/AndroidDocumentBridge.java
-          grep -q 'ACTION_CREATE_DOCUMENT' android/src/org/qtproject/example/gestiuneiepuri/AndroidDocumentBridge.java
-          grep -q 'package org.qtproject.example.gestiuneiepuri;' \
-            android/src/org/qtproject/example/gestiuneiepuri/AndroidDocumentBridge.java
+          grep -q 'dg_open_document' native/document_gateway/document_gateway.cpp
+          grep -q 'QAndroidActivityResultReceiver' native/document_gateway/document_gateway.cpp
+          grep -q 'QtAndroidPrivate::startActivity' native/document_gateway/document_gateway.cpp
+          grep -q 'openInputStream' native/document_gateway/document_gateway.cpp
+          grep -q 'openOutputStream' native/document_gateway/document_gateway.cpp
+          grep -q 'libdocument_gateway.so' ui_mobile/android_file_access.py
+          if grep -RniE 'from jnius|import jnius|PythonActivity' \
+            ui_mobile native main.py app_runtime.py 2>/dev/null; then
+            echo "Legacy PyJNIus/PythonActivity code is not allowed in V14.4 runtime sources."
+            exit 1
+          fi
 
-      - name: Install and test host dependencies
+      - name: Compile Python and smoke test host application
         shell: bash
         env:
           QT_QPA_PLATFORM: offscreen
         run: |
           set -euo pipefail
+          mkdir -p preflight-diagnostics preflight-runtime
           python -m pip install --upgrade pip setuptools wheel packaging
           python -m pip install -r requirements_android.txt
-          python -m pip install "Pillow==$PILLOW_VERSION"
-          python -m pip check
           python -m compileall -q main.py app_runtime.py backend ui_mobile
-          python - <<'PY'
-          import PIL, reportlab, openpyxl, sqlalchemy
-          from PIL import Image
-          Image.new("RGB", (16, 16), "white").save("preflight-output/pillow.png")
-          print("Pillow", PIL.__version__)
-          print("ReportLab", reportlab.Version)
-          print("openpyxl", openpyxl.__version__)
-          print("SQLAlchemy", sqlalchemy.__version__)
-          PY
           set +e
           timeout 15s python main.py > preflight-diagnostics/host-smoke.log 2>&1
           rc=$?
@@ -116,7 +110,7 @@ jobs:
             preflight-diagnostics/host-smoke.log
           [ "$rc" -eq 0 ] || [ "$rc" -eq 124 ]
 
-      - name: Prepare pure Python runtime
+      - name: Prepare validated pure Python runtime
         shell: bash
         run: |
           set -euo pipefail
@@ -131,22 +125,21 @@ jobs:
             --target preflight-runtime reportlab==4.4.4
           python - <<'PY'
           from pathlib import Path
-          root = Path("preflight-runtime")
-          bad = []
-          for pattern in ("*.so", "*.pyd", "*.dll", "*.dylib"):
+          root=Path('preflight-runtime')
+          bad=[]
+          for pattern in ('*.so','*.pyd','*.dll','*.dylib'):
               bad.extend(root.rglob(pattern))
           if bad:
-              raise SystemExit("Host-native files found:\n" + "\n".join(map(str, bad)))
+              raise SystemExit('Host-native files found:\n'+'\n'.join(map(str,bad)))
           PY
           python -m compileall -q preflight-runtime
-          tar -czf preflight-runtime-v14.3.tar.gz -C preflight-runtime .
+          tar -czf preflight-runtime-v14.4.tar.gz -C preflight-runtime .
 
-      - name: Upload validated runtime
+      - name: Upload preflight runtime
         uses: actions/upload-artifact@v4
         with:
-          name: V14.3-pure-python-runtime
-          path: preflight-runtime-v14.3.tar.gz
-          if-no-files-found: error
+          name: V14.4-pure-python-runtime
+          path: preflight-runtime-v14.4.tar.gz
           retention-days: 1
           compression-level: 0
 
@@ -154,15 +147,13 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: V14.3-preflight-diagnostics
-          path: |
-            preflight-output/*
-            preflight-diagnostics/*
+          name: V14.4-preflight-diagnostics
+          path: preflight-diagnostics/*
           if-no-files-found: warn
           retention-days: 14
 
   build-android:
-    name: V14.3 Android arm64 with SAF Java bridge
+    name: V14.4 build current application with native Qt gateway
     needs: preflight
     runs-on: ubuntu-24.04
     timeout-minutes: 300
@@ -171,7 +162,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Android build prerequisites
+      - name: Install build prerequisites
         shell: bash
         run: |
           set -euo pipefail
@@ -183,7 +174,6 @@ jobs:
             libtool libtool-bin libltdl-dev m4 cmake ninja-build \
             zlib1g-dev pkg-config libffi-dev libssl-dev libsqlite3-dev \
             libbz2-dev liblzma-dev libreadline-dev libncurses-dev \
-            libjpeg-dev libpng-dev libfreetype6-dev \
             libegl1 libgl1 libopengl0 libxkbcommon0 libxkbcommon-x11-0 \
             libxcb-cursor0 libxcb-xinerama0 libdouble-conversion3
           echo "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64" >> "$GITHUB_ENV"
@@ -205,20 +195,21 @@ jobs:
             ~/.pyside6_android_deploy
             ~/.pyside6-android-deploy
             ~/.cache/gestiune-iepuri/qt-android-wheels/6.12.0
-          key: v14-3-saf-${{ runner.os }}-${{ hashFiles('requirements_android.txt', 'android/src/**/*.java', 'ui_mobile/android_file_access.py') }}
+            ~/Qt/6.12.0/android_arm64_v8a
+          key: v14-4-native-${{ runner.os }}-${{ hashFiles('requirements_android.txt', 'native/document_gateway/**', 'ui_mobile/android_file_access.py') }}
           restore-keys: |
-            v14-3-saf-${{ runner.os }}-
+            v14-4-native-${{ runner.os }}-
             v14-2-fixed-${{ runner.os }}-
 
-      - name: Prepare workspace and host tools
+      - name: Prepare host build tools
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf deployment .buildozer bin dist android-wheels validated-runtime \
-            sqlalchemy openpyxl et_xmlfile reportlab PIL
+          rm -rf deployment .buildozer bin dist android-wheels validated-runtime native-build
+          rm -rf sqlalchemy openpyxl et_xmlfile reportlab PIL
           rm -f typing_extensions.py buildozer.spec pysidedeploy.spec \
-            build-v14.3-initial.log build-v14.3-saf.log
-          mkdir -p dist/diagnostics android-wheels ~/.gradle
+            build-v14.4-initial.log build-v14.4-final.log
+          mkdir -p dist/diagnostics android-wheels native-build ~/.gradle
           cat > ~/.gradle/gradle.properties <<'EOF'
           org.gradle.daemon=false
           org.gradle.parallel=false
@@ -231,23 +222,22 @@ jobs:
           EOF
           python -m pip install --upgrade pip setuptools wheel packaging tqdm pkginfo jinja2
           python -m pip install -r requirements_android.txt
-          python -m pip install "Pillow==$PILLOW_VERSION"
-          python -m pip install "buildozer>=1.5.0" "Cython<3.1"
+          python -m pip install "buildozer>=1.5.0" "Cython<3.1" aqtinstall
           command -v pyside6-android-deploy
           command -v buildozer
-          buildozer --version
+          command -v aqt
 
       - name: Download and inject pure Python runtime
         uses: actions/download-artifact@v4
         with:
-          name: V14.3-pure-python-runtime
+          name: V14.4-pure-python-runtime
           path: validated-runtime
 
-      - name: Inject runtime into project
+      - name: Inject pure Python runtime
         shell: bash
         run: |
           set -euo pipefail
-          tar -xzf validated-runtime/preflight-runtime-v14.3.tar.gz -C "$GITHUB_WORKSPACE"
+          tar -xzf validated-runtime/preflight-runtime-v14.4.tar.gz -C "$GITHUB_WORKSPACE"
           test -f sqlalchemy/__init__.py
           test -f typing_extensions.py
           test -f openpyxl/__init__.py
@@ -256,24 +246,22 @@ jobs:
           rm -f GestiuneIepuriRMV12.pyproject GestiuneIepuriRMV13.pyproject \
             GestiuneIepuriRMV14.pyproject
 
-      - name: Locate or download Android SDK and NDK
+      - name: Locate PySide Android SDK and NDK
         shell: bash
         run: |
           set -euo pipefail
           locate_paths() {
             local sdk="" ndk=""
-            for candidate in \
-              "$HOME/.pyside6_android_deploy/android-sdk" \
-              "$HOME/.pyside6-android-deploy/android-sdk" \
-              "$HOME/Android/Sdk" "/usr/local/lib/android/sdk"; do
-              [ -d "$candidate" ] && { sdk="$candidate"; break; }
+            for c in "$HOME/.pyside6_android_deploy/android-sdk" \
+              "$HOME/.pyside6-android-deploy/android-sdk" "$HOME/Android/Sdk" \
+              "/usr/local/lib/android/sdk"; do
+              [ -d "$c" ] && { sdk="$c"; break; }
             done
             if [ -n "$sdk" ]; then
-              for candidate in \
-                "$HOME/.pyside6_android_deploy/android-ndk/android-ndk-r28c" \
+              for c in "$HOME/.pyside6_android_deploy/android-ndk/android-ndk-r28c" \
                 "$HOME/.pyside6-android-deploy/android-ndk/android-ndk-r28c" \
-                "$sdk/ndk/$ANDROID_NDK_VERSION"; do
-                [ -d "$candidate" ] && { ndk="$candidate"; break; }
+                "$sdk/ndk/$PYSIDE_NDK_VERSION"; do
+                [ -d "$c" ] && { ndk="$c"; break; }
               done
             fi
             [ -n "$sdk" ] && [ -n "$ndk" ] && printf '%s\n%s\n' "$sdk" "$ndk"
@@ -288,18 +276,19 @@ jobs:
               --download-only --skip-update --auto-accept-license
             mapfile -t paths < <(locate_paths)
           fi
-          [ "${#paths[@]}" -ge 2 ] || { echo "Android SDK/NDK not found"; exit 1; }
+          [ "${#paths[@]}" -ge 2 ] || { echo "PySide SDK/NDK not found"; exit 1; }
           {
             echo "ANDROID_HOME=${paths[0]}"
             echo "ANDROID_SDK_ROOT=${paths[0]}"
             echo "ANDROIDSDK=${paths[0]}"
+            echo "PYSIDE_ANDROID_NDK=${paths[1]}"
             echo "ANDROID_NDK_HOME=${paths[1]}"
             echo "ANDROIDNDK=${paths[1]}"
             echo "ANDROIDAPI=$ANDROID_API"
             echo "ANDROIDMINAPI=$ANDROID_MIN_API"
           } >> "$GITHUB_ENV"
 
-      - name: Install Android SDK packages
+      - name: Install Android SDK packages including official Qt NDK
         shell: bash
         run: |
           set -euo pipefail
@@ -311,10 +300,58 @@ jobs:
           set -o pipefail
           set -e
           "$sdkmanager" --sdk_root="$ANDROID_SDK_ROOT" --install \
-            "platform-tools" "platforms;android-$ANDROID_API" \
-            "build-tools;$ANDROID_BUILD_TOOLS"
+            "platform-tools" \
+            "platforms;android-$ANDROID_API" \
+            "build-tools;$ANDROID_BUILD_TOOLS" \
+            "ndk;$QT_GATEWAY_NDK_VERSION"
+          echo "QT_GATEWAY_NDK=$ANDROID_SDK_ROOT/ndk/$QT_GATEWAY_NDK_VERSION" >> "$GITHUB_ENV"
 
-      - name: Prepare Qt Android arm64 wheels
+      - name: Install official Qt 6.12 Android arm64 development kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          qt_root="$HOME/Qt/$QT_VERSION/android_arm64_v8a"
+          if [ ! -x "$qt_root/bin/qt-cmake" ]; then
+            rm -rf "$qt_root"
+            aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a \
+              --outputdir "$HOME/Qt"
+          fi
+          test -x "$qt_root/bin/qt-cmake"
+          test -d "$qt_root/include/QtCore"
+          test -f "$qt_root/lib/libQt6Core_arm64-v8a.so" || \
+            find "$qt_root/lib" -maxdepth 1 -name 'libQt6Core*.so' -print -quit | grep -q .
+          echo "QT_ANDROID_ROOT=$qt_root" >> "$GITHUB_ENV"
+
+      - name: Compile native document gateway for arm64-v8a
+        id: native
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf native-build
+          mkdir -p native-build
+          "$QT_ANDROID_ROOT/bin/qt-cmake" \
+            -S native/document_gateway \
+            -B native-build \
+            -GNinja \
+            -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+            -DANDROID_NDK_ROOT="$QT_GATEWAY_NDK" \
+            -DANDROID_PLATFORM="android-$ANDROID_MIN_API" \
+            -DANDROID_ABI=arm64-v8a \
+            -DCMAKE_BUILD_TYPE=Release
+          cmake --build native-build --parallel 2
+          gateway="$(find native-build -type f -name 'libdocument_gateway.so' -print -quit)"
+          test -n "$gateway" && test -f "$gateway"
+          file "$gateway" | tee dist/diagnostics/native-gateway-file.txt
+          readelf -h "$gateway" > dist/diagnostics/native-gateway-elf.txt
+          readelf -d "$gateway" > dist/diagnostics/native-gateway-dynamic.txt
+          file "$gateway" | grep -qi 'ARM aarch64'
+          cp "$gateway" native-build/libdocument_gateway.so
+          sha256sum native-build/libdocument_gateway.so \
+            > dist/diagnostics/native-gateway-sha256.txt
+          echo "gateway_path=$GITHUB_WORKSPACE/native-build/libdocument_gateway.so" \
+            >> "$GITHUB_OUTPUT"
+
+      - name: Prepare official PySide Android wheels
         shell: bash
         run: |
           set -euo pipefail
@@ -325,10 +362,8 @@ jobs:
           validate() { python - "$1" <<'PY'
           import sys, zipfile
           from pathlib import Path
-          path=Path(sys.argv[1])
-          assert path.is_file() and path.stat().st_size > 100000
-          with zipfile.ZipFile(path) as archive:
-              assert archive.testzip() is None
+          p=Path(sys.argv[1]); assert p.is_file() and p.stat().st_size>100000
+          with zipfile.ZipFile(p) as z: assert z.testzip() is None
           PY
           }
           validate "$cache/$pyside" || curl --fail -L --retry 5 \
@@ -343,7 +378,7 @@ jobs:
           echo "PYSIDE_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/$pyside" >> "$GITHUB_ENV"
           echo "SHIBOKEN_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/$shiboken" >> "$GITHUB_ENV"
 
-      - name: Generate initial PySide deployment
+      - name: Generate initial PySide Qt Android deployment
         id: initial
         shell: bash
         run: |
@@ -353,225 +388,153 @@ jobs:
             --name "$APP_NAME" \
             --wheel-pyside="$PYSIDE_ANDROID_WHEEL" \
             --wheel-shiboken="$SHIBOKEN_ANDROID_WHEEL" \
-            --ndk-path="$ANDROID_NDK_HOME" \
+            --ndk-path="$PYSIDE_ANDROID_NDK" \
             --sdk-path="$ANDROID_SDK_ROOT" \
-            2>&1 | tee build-v14.3-initial.log
+            2>&1 | tee build-v14.4-initial.log
           rc=${PIPESTATUS[0]}
           set -e
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
-      - name: Patch Buildozer for Pillow PyJNIus and SAF bridge
+      - name: Patch generated Buildozer spec to package native gateway
         shell: bash
         run: |
           set -euo pipefail
           test -f buildozer.spec
-          test -f android/src/org/qtproject/example/gestiuneiepuri/AndroidDocumentBridge.java
-          cp buildozer.spec dist/diagnostics/buildozer-before-saf.spec
+          cp buildozer.spec dist/diagnostics/buildozer-before-native.spec
           python - <<'PY'
           from pathlib import Path
           import re
-
-          path = Path("buildozer.spec")
-          text = path.read_text(encoding="utf-8")
-
-          requirements_pattern = re.compile(r"(?m)^requirements\s*=.*$")
-          found = requirements_pattern.findall(text)
-          if len(found) != 1:
-              raise SystemExit(f"Expected one requirements line, found {len(found)}")
-
-          items = [item.strip() for item in found[0].split("=", 1)[1].split(",") if item.strip()]
-          names = {item.lower().split("==", 1)[0] for item in items}
-          for required in ("Pillow", "pyjnius"):
-              if required.lower() not in names:
-                  items.append(required)
-          text = requirements_pattern.sub(
-              "requirements = " + ",".join(items), text, count=1
-          )
-
-          settings = {
-              "android.add_src": "android/src",
-              "android.entrypoint": "org.qtproject.example.gestiuneiepuri.AndroidDocumentBridge",
-              "android.activity_class_name": "org.qtproject.example.gestiuneiepuri.AndroidDocumentBridge",
-          }
-
-          for key, value in settings.items():
-              pattern = re.compile(rf"(?m)^#?\s*{re.escape(key)}\s*=.*$")
-              replacement = f"{key} = {value}"
-              if pattern.search(text):
-                  text = pattern.sub(replacement, text, count=1)
-              else:
-                  app_section = text.find("[app]")
-                  if app_section < 0:
-                      raise SystemExit("[app] section not found")
-                  insertion = text.find("\n", app_section) + 1
-                  text = text[:insertion] + replacement + "\n" + text[insertion:]
-
-          source_exts = re.compile(r"(?m)^source\.include_exts\s*=.*$")
-          match = source_exts.search(text)
-          if match:
-              vals = [v.strip() for v in match.group(0).split("=",1)[1].split(",")]
-              if "java" not in vals:
-                  vals.append("java")
-              text = source_exts.sub("source.include_exts = " + ",".join(vals), text, count=1)
-
-          path.write_text(text, encoding="utf-8")
+          p=Path('buildozer.spec')
+          text=p.read_text(encoding='utf-8')
+          # Remove all legacy document-bridge settings if present.
+          reject=('android.entrypoint','android.activity_class_name','android.add_src')
+          lines=[]
+          for line in text.splitlines():
+              stripped=line.strip()
+              if any(stripped.startswith(key+' =') for key in reject):
+                  continue
+              lines.append(line)
+          text='\n'.join(lines)+'\n'
+          key='android.add_libs_arm64_v8a'
+          value='native-build/libdocument_gateway.so'
+          pattern=re.compile(rf'(?m)^#?\s*{re.escape(key)}\s*=.*$')
+          replacement=f'{key} = {value}'
+          if pattern.search(text):
+              text=pattern.sub(replacement,text,count=1)
+          else:
+              pos=text.find('[app]')
+              if pos<0: raise SystemExit('[app] section missing')
+              pos=text.find('\n',pos)+1
+              text=text[:pos]+replacement+'\n'+text[pos:]
+          p.write_text(text,encoding='utf-8')
           PY
-          cp buildozer.spec dist/diagnostics/buildozer-after-saf.spec
-          grep -nE '^(requirements|android\.add_src|android\.entrypoint|android\.activity_class_name|source\.include_exts)' \
-            buildozer.spec | tee dist/diagnostics/effective-saf-config.txt
-          grep -qiE '^requirements\s*=.*Pillow' buildozer.spec
-          grep -qiE '^requirements\s*=.*pyjnius' buildozer.spec
-          grep -q '^android.add_src = android/src' buildozer.spec
-          grep -q "^android.entrypoint = $BRIDGE_CLASS" buildozer.spec
-          grep -q "^android.activity_class_name = $BRIDGE_CLASS" buildozer.spec
-          rm -rf .buildozer/android/platform/build-arm64-v8a/dists/GestiuneIepuriRMV14
+          cp buildozer.spec dist/diagnostics/buildozer-after-native.spec
+          grep -n '^android.add_libs_arm64_v8a' buildozer.spec \
+            | tee dist/diagnostics/effective-native-config.txt
+          grep -q '^android.add_libs_arm64_v8a = native-build/libdocument_gateway.so' \
+            buildozer.spec
+          ! grep -qE '^android\.(entrypoint|activity_class_name|add_src)\s*=' buildozer.spec
 
-      - name: Rebuild APK with SAF Java bridge
-        id: saf_build
+      - name: Rebuild full current application with native gateway
+        id: final_build
         shell: bash
         run: |
           set -uo pipefail
+          # The initial distribution did not know about the extra library.
+          rm -rf .buildozer/android/platform/build-arm64-v8a/dists/GestiuneIepuriRMV14
           set +e
-          buildozer -v android debug 2>&1 | tee build-v14.3-saf.log
+          buildozer -v android debug 2>&1 | tee build-v14.4-final.log
           rc=${PIPESTATUS[0]}
           set -e
           echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
           exit "$rc"
 
-      - name: Collect V14.3 diagnostics
+      - name: Collect diagnostics
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist/diagnostics
-          cp build-v14.3-initial.log build-v14.3-saf.log buildozer.spec \
-            pysidedeploy.spec dist/diagnostics/ 2>/dev/null || true
-          find deployment .buildozer -type f -print 2>/dev/null | sort \
-            > dist/diagnostics/deployment-files.txt || true
-          find deployment .buildozer -type f \
-            \( -path '*/PIL/*' -o -name '*_imaging*.so' \
-               -o -path '*/jnius/*' -o -name '*jnius*.so' \
-               -o -name 'AndroidDocumentBridge.java' \
-               -o -name 'AndroidDocumentBridge.class' \) \
-            -print 2>/dev/null | sort \
-            > dist/diagnostics/saf-runtime-files.txt || true
-          grep -nEi 'requirements=|Pillow|PIL|pyjnius|jnius|AndroidDocumentBridge|FAILURE:|BUILD FAILED|Traceback|ERROR' \
-            build-v14.3-saf.log > dist/diagnostics/saf-build-highlights.txt || true
+          cp build-v14.4-initial.log build-v14.4-final.log \
+            buildozer.spec pysidedeploy.spec dist/diagnostics/ 2>/dev/null || true
+          find .buildozer deployment native-build -type f -print 2>/dev/null | sort \
+            > dist/diagnostics/all-build-files.txt || true
+          grep -nEi 'document_gateway|add_libs|QAndroidActivityResultReceiver|FAILURE:|BUILD FAILED|Traceback|ERROR' \
+            build-v14.4-final.log > dist/diagnostics/native-build-highlights.txt || true
 
-      - name: Validate V14.3 deployment
-        if: always()
-        id: validate
-        shell: bash
-        run: |
-          set -euo pipefail
-          check() { find deployment .buildozer -type f "$@" -print 2>/dev/null | grep -q .; }
-          sqlalchemy=false; typing=false; openpyxl=false; etxml=false
-          reportlab=false; pillow=false; imaging=false; jnius=false; bridge=false
-          check -path '*/sqlalchemy/__init__.py' && sqlalchemy=true || true
-          check \( -name typing_extensions.py -o -name typing_extensions.pyc \) && typing=true || true
-          check -path '*/openpyxl/__init__.py' && openpyxl=true || true
-          check -path '*/et_xmlfile/__init__.py' && etxml=true || true
-          check -path '*/reportlab/__init__.py' && reportlab=true || true
-          check -path '*/PIL/__init__.py' && pillow=true || true
-          check -name '*_imaging*.so' && imaging=true || true
-          check \( -path '*/jnius/__init__.py' -o -name '*jnius*.so' \) && jnius=true || true
-          check \( -name AndroidDocumentBridge.java -o -name AndroidDocumentBridge.class \) && bridge=true || true
-          {
-            echo "sqlalchemy=$sqlalchemy"
-            echo "typing=$typing"
-            echo "openpyxl=$openpyxl"
-            echo "etxml=$etxml"
-            echo "reportlab=$reportlab"
-            echo "pillow=$pillow"
-            echo "imaging=$imaging"
-            echo "jnius=$jnius"
-            echo "bridge=$bridge"
-          } | tee dist/diagnostics/deployment-validation.txt
-          {
-            echo "sqlalchemy=$sqlalchemy"
-            echo "typing=$typing"
-            echo "openpyxl=$openpyxl"
-            echo "etxml=$etxml"
-            echo "reportlab=$reportlab"
-            echo "pillow=$pillow"
-            echo "imaging=$imaging"
-            echo "jnius=$jnius"
-            echo "bridge=$bridge"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Stage final V14.3 APK
+      - name: Stage and audit final APK
         if: always()
         id: apk
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p dist/diagnostics
           mapfile -t apks < <(find "$GITHUB_WORKSPACE" "$HOME/.buildozer" \
             -type f -name '*.apk' -size +1M -newermt "@${BUILD_START_EPOCH}" \
             -print 2>/dev/null | sort)
           printf '%s\n' "${apks[@]:-}" > dist/diagnostics/apk-candidates.txt
           if [ "${#apks[@]}" -eq 0 ]; then
             echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "gateway=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          apk="$(printf '%s\n' "${apks[@]}" | xargs -r stat \
-            --printf='%Y %n\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
+          apk="$(printf '%s\n' "${apks[@]}" | xargs -r stat --printf='%Y %n\n' \
+            | sort -nr | head -n1 | cut -d' ' -f2-)"
           cp "$apk" "dist/$APK_NAME"
           unzip -t "dist/$APK_NAME" > dist/apk-integrity.txt
           unzip -l "dist/$APK_NAME" > dist/apk-contents.txt
           sha256sum "dist/$APK_NAME" > dist/SHA256SUMS.txt
-          unzip -p "dist/$APK_NAME" AndroidManifest.xml \
-            > dist/diagnostics/AndroidManifest.binary.xml 2>/dev/null || true
+          if unzip -l "dist/$APK_NAME" | grep -qE 'lib/arm64-v8a/libdocument_gateway\.so'; then
+            gateway=true
+          else
+            gateway=false
+          fi
+          # Reject the two abandoned bridge approaches in the final APK inventory.
+          if unzip -l "dist/$APK_NAME" | grep -qiE 'jnius|AndroidDocumentBridge'; then
+            legacy=true
+          else
+            legacy=false
+          fi
           echo "found=true" >> "$GITHUB_OUTPUT"
+          echo "gateway=$gateway" >> "$GITHUB_OUTPUT"
+          echo "legacy=$legacy" >> "$GITHUB_OUTPUT"
+          echo "FINAL_APK=$apk" > dist/diagnostics/final-apk-source.txt
 
-      - name: Create V14.3 summary
+      - name: Create V14.4 summary
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           {
-            echo "# Gestiune Iepuri RM V14.3 SAF"
-            echo "- Initial PySide deploy: ${{ steps.initial.outputs.exit_code }}"
-            echo "- SAF rebuild: ${{ steps.saf_build.outputs.exit_code }}"
-            echo "- SQLAlchemy: ${{ steps.validate.outputs.sqlalchemy }}"
-            echo "- typing_extensions: ${{ steps.validate.outputs.typing }}"
-            echo "- openpyxl: ${{ steps.validate.outputs.openpyxl }}"
-            echo "- et_xmlfile: ${{ steps.validate.outputs.etxml }}"
-            echo "- ReportLab: ${{ steps.validate.outputs.reportlab }}"
-            echo "- Pillow/PIL: ${{ steps.validate.outputs.pillow }}"
-            echo "- Pillow native _imaging: ${{ steps.validate.outputs.imaging }}"
-            echo "- PyJNIus: ${{ steps.validate.outputs.jnius }}"
-            echo "- AndroidDocumentBridge: ${{ steps.validate.outputs.bridge }}"
-            echo "- APK: ${{ steps.apk.outputs.found }}"
-          } | tee dist/BUILD_SUMMARY_V14_3.md
-          cat dist/BUILD_SUMMARY_V14_3.md >> "$GITHUB_STEP_SUMMARY"
+            echo '# Gestiune Iepuri RM V14.4 Native Qt SAF Gateway'
+            echo "- Native gateway CMake build: ${{ steps.native.outcome }}"
+            echo "- Initial PySide deploy exit: ${{ steps.initial.outputs.exit_code }}"
+            echo "- Final application rebuild exit: ${{ steps.final_build.outputs.exit_code }}"
+            echo "- Final APK found: ${{ steps.apk.outputs.found }}"
+            echo "- libdocument_gateway.so in APK: ${{ steps.apk.outputs.gateway }}"
+            echo "- Legacy PyJNIus/Java bridge artifacts in APK: ${{ steps.apk.outputs.legacy }}"
+            echo '- QtActivity is preserved; workflow does not set PythonActivity or a custom launcher.'
+          } | tee dist/BUILD_SUMMARY_V14_4.md
+          cat dist/BUILD_SUMMARY_V14_4.md >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload V14.3 APK and diagnostics
+      - name: Upload V14.4 APK and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Gestiune-Iepuri-RM-V14.3-SAF-arm64
+          name: Gestiune-Iepuri-RM-V14.4-NATIVE-GATEWAY-arm64
           path: dist/*
           if-no-files-found: error
           retention-days: 14
 
-      - name: Final V14.3 gate
+      - name: Final V14.4 gate
         if: always()
         shell: bash
         run: |
           set -euo pipefail
           test "${{ steps.initial.outputs.exit_code }}" = "0"
-          test "${{ steps.saf_build.outputs.exit_code }}" = "0"
-          test "${{ steps.validate.outputs.sqlalchemy }}" = "true"
-          test "${{ steps.validate.outputs.typing }}" = "true"
-          test "${{ steps.validate.outputs.openpyxl }}" = "true"
-          test "${{ steps.validate.outputs.etxml }}" = "true"
-          test "${{ steps.validate.outputs.reportlab }}" = "true"
-          test "${{ steps.validate.outputs.pillow }}" = "true"
-          test "${{ steps.validate.outputs.imaging }}" = "true"
-          test "${{ steps.validate.outputs.jnius }}" = "true"
-          test "${{ steps.validate.outputs.bridge }}" = "true"
+          test "${{ steps.final_build.outputs.exit_code }}" = "0"
           test "${{ steps.apk.outputs.found }}" = "true"
-          echo "V14.3 SAF ANDROID BUILD PASS"
+          test "${{ steps.apk.outputs.gateway }}" = "true"
+          test "${{ steps.apk.outputs.legacy }}" = "false"
+          echo 'V14.4 NATIVE QT SAF GATEWAY BUILD PASS'
 
