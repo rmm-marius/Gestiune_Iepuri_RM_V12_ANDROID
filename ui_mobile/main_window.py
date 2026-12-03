@@ -58,6 +58,7 @@ from ui_mobile.design_system import (
 )
 from ui_mobile.mobile_audit import log
 from ui_mobile.android_file_access import (
+    materialize_document,
     open_document,
     save_document,
     temp_file,
@@ -3232,7 +3233,11 @@ class ExcelImportWorker(QObject):
         db = SessionLocal()
         try:
             from backend.import_export.excel_importer import RabbitExcelImporter
-            result = RabbitExcelImporter(db).import_file(self.path_value)
+            local_path = materialize_document(
+                self.path_value,
+                ".xlsx",
+            )
+            result = RabbitExcelImporter(db).import_file(local_path)
             self.finished.emit({
                 "processed": int(result.processed or 0),
                 "created": int(result.created or 0),
@@ -3604,13 +3609,17 @@ class DataToolsPage(BaseScrollPage):
             "Selectează fișierul Excel",
             "Excel (*.xlsx)",
             ".xlsx",
+            defer_content_copy=True,
         )
         if not selected:
             self.set_status("Importul Excel a fost anulat.")
             return
 
-        selected_path = Path(selected)
-        if not selected_path.is_file():
+        selected_path = str(selected)
+        if (
+            not selected_path.startswith("content://")
+            and not Path(selected_path).is_file()
+        ):
             message = "Fișierul Excel selectat nu este disponibil pentru citire."
             self.set_status(f"EROARE IMPORT EXCEL: {message}")
             QMessageBox.warning(self, "Import Excel", message)
@@ -3627,7 +3636,7 @@ class DataToolsPage(BaseScrollPage):
         QApplication.processEvents()
 
         self.excel_import_thread = QThread(self)
-        self.excel_import_worker = ExcelImportWorker(str(selected_path))
+        self.excel_import_worker = ExcelImportWorker(selected_path)
         self.excel_import_worker.moveToThread(self.excel_import_thread)
         self.excel_import_thread.started.connect(self.excel_import_worker.run)
         self.excel_import_worker.finished.connect(self.handle_excel_import_finished)
@@ -3751,6 +3760,21 @@ class DataToolsPage(BaseScrollPage):
                 self.db,
                 str(output),
             )
+
+            if not output.is_file():
+                raise OSError("Raportul PDF nu a fost creat.")
+
+            pdf_size = output.stat().st_size
+            if pdf_size <= 5:
+                raise OSError(
+                    f"Raportul PDF generat este invalid: {pdf_size} bytes."
+                )
+
+            with output.open("rb") as pdf_stream:
+                if pdf_stream.read(5) != b"%PDF-":
+                    raise OSError(
+                        "Raportul generat nu are un antet PDF valid."
+                    )
 
             destination = save_document(
                 self,
