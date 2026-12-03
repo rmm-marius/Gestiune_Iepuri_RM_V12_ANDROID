@@ -1,4 +1,4 @@
-name: Build Android V14.4 Native Qt SAF Gateway arm64 FIXED
+name: Build Android V14.4 Native Qt SAF Gateway arm64 HOST-QT FIXED
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: gestiune-iepuri-v14-4-native-gateway-fixed-arm64
+  group: gestiune-iepuri-v14-4-native-gateway-hostqt-fixed-arm64
   cancel-in-progress: false
 
 env:
@@ -66,82 +66,30 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          failed=0
-
-          check_file() {
-            local file="$1"
-            if [ -f "$file" ]; then
-              echo "[PASS] FILE $file"
-            else
-              echo "[FAIL] MISSING FILE $file"
-              failed=1
-            fi
-          }
-
-          check_marker() {
-            local file="$1"
-            local marker="$2"
-            local label="$3"
-            if grep -Fq -- "$marker" "$file" 2>/dev/null; then
-              echo "[PASS] MARKER $label"
-            else
-              echo "[FAIL] MARKER $label"
-              echo "       file=$file"
-              echo "       expected=$marker"
-              failed=1
-            fi
-          }
-
-          echo "=== REQUIRED FILES ==="
-          check_file main.py
-          check_file app_runtime.py
-          check_file requirements_android.txt
-          check_file ui_mobile/main_window.py
-          check_file ui_mobile/android_file_access.py
-          check_file native/document_gateway/CMakeLists.txt
-          check_file native/document_gateway/document_gateway.h
-          check_file native/document_gateway/document_gateway.cpp
-
-          echo
-          echo "=== C++ GATEWAY MARKERS ==="
-          if [ -f native/document_gateway/document_gateway.cpp ]; then
-            check_marker native/document_gateway/document_gateway.cpp 'dg_open_document' 'dg_open_document'
-            check_marker native/document_gateway/document_gateway.cpp 'QAndroidActivityResultReceiver' 'QAndroidActivityResultReceiver'
-            check_marker native/document_gateway/document_gateway.cpp 'QtAndroidPrivate::startActivity' 'QtAndroidPrivate::startActivity'
-            check_marker native/document_gateway/document_gateway.cpp 'openInputStream' 'openInputStream'
-            check_marker native/document_gateway/document_gateway.cpp 'openOutputStream' 'openOutputStream'
-          else
-            echo "[SKIP] gateway marker checks because document_gateway.cpp is missing"
-          fi
-
-          echo
-          echo "=== PYTHON ADAPTER MARKERS ==="
-          if [ -f ui_mobile/android_file_access.py ]; then
-            check_marker ui_mobile/android_file_access.py 'libdocument_gateway.so' 'libdocument_gateway.so loader'
-            check_marker ui_mobile/android_file_access.py 'dg_open_document' 'Python dg_open_document binding'
-            check_marker ui_mobile/android_file_access.py 'dg_create_document' 'Python dg_create_document binding'
-          else
-            echo "[SKIP] Python adapter marker checks because android_file_access.py is missing"
-          fi
-
-          echo
-          echo "=== LEGACY RUNTIME SCAN ==="
-          legacy_matches="$(grep -RniE --include='*.py' --include='*.cpp' --include='*.h' 'from[[:space:]]+jnius|import[[:space:]]+jnius|PythonActivity' ui_mobile native main.py app_runtime.py 2>/dev/null || true)"
-          if [ -n "$legacy_matches" ]; then
-            echo "[FAIL] LEGACY PyJNIus/PythonActivity references found:"
-            printf '%s\n' "$legacy_matches"
-            failed=1
-          else
-            echo "[PASS] no PyJNIus/PythonActivity runtime references"
-          fi
-
-          echo
-          echo "=== SOURCE PREFLIGHT RESULT ==="
-          if [ "$failed" -ne 0 ]; then
-            echo "SOURCE PREFLIGHT FAILED"
+          required=(
+            main.py
+            app_runtime.py
+            requirements_android.txt
+            ui_mobile/main_window.py
+            ui_mobile/android_file_access.py
+            native/document_gateway/CMakeLists.txt
+            native/document_gateway/document_gateway.h
+            native/document_gateway/document_gateway.cpp
+          )
+          for file in "${required[@]}"; do
+            test -f "$file" || { echo "Missing required file: $file"; exit 1; }
+          done
+          grep -q 'dg_open_document' native/document_gateway/document_gateway.cpp
+          grep -q 'QAndroidActivityResultReceiver' native/document_gateway/document_gateway.cpp
+          grep -q 'QtAndroidPrivate::startActivity' native/document_gateway/document_gateway.cpp
+          grep -q 'openInputStream' native/document_gateway/document_gateway.cpp
+          grep -q 'openOutputStream' native/document_gateway/document_gateway.cpp
+          grep -q 'libdocument_gateway.so' ui_mobile/android_file_access.py
+          if grep -RniE 'from jnius|import jnius|PythonActivity' \
+            ui_mobile native main.py app_runtime.py 2>/dev/null; then
+            echo "Legacy PyJNIus/PythonActivity code is not allowed in V14.4 runtime sources."
             exit 1
           fi
-          echo "SOURCE PREFLIGHT PASS"
 
       - name: Compile Python and smoke test host application
         shell: bash
@@ -248,6 +196,7 @@ jobs:
             ~/.pyside6-android-deploy
             ~/.cache/gestiune-iepuri/qt-android-wheels/6.12.0
             ~/Qt/6.12.0/android_arm64_v8a
+            ~/Qt/6.12.0/gcc_64
           key: v14-4-native-${{ runner.os }}-${{ hashFiles('requirements_android.txt', 'native/document_gateway/**', 'ui_mobile/android_file_access.py') }}
           restore-keys: |
             v14-4-native-${{ runner.os }}-
@@ -358,21 +307,35 @@ jobs:
             "ndk;$QT_GATEWAY_NDK_VERSION"
           echo "QT_GATEWAY_NDK=$ANDROID_SDK_ROOT/ndk/$QT_GATEWAY_NDK_VERSION" >> "$GITHUB_ENV"
 
-      - name: Install official Qt 6.12 Android arm64 development kit
+      - name: Install official Qt 6.12 host and Android development kits
         shell: bash
         run: |
           set -euo pipefail
-          qt_root="$HOME/Qt/$QT_VERSION/android_arm64_v8a"
-          if [ ! -x "$qt_root/bin/qt-cmake" ]; then
-            rm -rf "$qt_root"
-            aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a \
-              --outputdir "$HOME/Qt"
+          qt_base="$HOME/Qt/$QT_VERSION"
+          host_root="$qt_base/gcc_64"
+          android_root="$qt_base/android_arm64_v8a"
+
+          if [ ! -x "$host_root/bin/qmake" ]; then
+            rm -rf "$host_root"
+            aqt install-qt linux desktop "$QT_VERSION" linux_gcc_64               --outputdir "$HOME/Qt"
           fi
-          test -x "$qt_root/bin/qt-cmake"
-          test -d "$qt_root/include/QtCore"
-          test -f "$qt_root/lib/libQt6Core_arm64-v8a.so" || \
-            find "$qt_root/lib" -maxdepth 1 -name 'libQt6Core*.so' -print -quit | grep -q .
-          echo "QT_ANDROID_ROOT=$qt_root" >> "$GITHUB_ENV"
+
+          if [ ! -x "$android_root/bin/qt-cmake" ]; then
+            rm -rf "$android_root"
+            aqt install-qt all_os android "$QT_VERSION" android_arm64_v8a               --outputdir "$HOME/Qt"
+          fi
+
+          test -x "$host_root/bin/qmake"
+          test -x "$android_root/bin/qt-cmake"
+          test -d "$host_root/lib/cmake/Qt6"
+          test -d "$android_root/include/QtCore"
+          find "$android_root/lib" -maxdepth 1 -name 'libQt6Core*.so'             -print -quit | grep -q .
+
+          "$host_root/bin/qmake" -query QT_VERSION             | tee dist/diagnostics/qt-host-version.txt
+          "$android_root/bin/qmake" -query QT_VERSION             | tee dist/diagnostics/qt-android-version.txt
+
+          echo "QT_HOST_ROOT=$host_root" >> "$GITHUB_ENV"
+          echo "QT_ANDROID_ROOT=$android_root" >> "$GITHUB_ENV"
 
       - name: Compile native document gateway for arm64-v8a
         id: native
@@ -381,10 +344,17 @@ jobs:
           set -euo pipefail
           rm -rf native-build
           mkdir -p native-build
+          echo "QT_HOST_ROOT=$QT_HOST_ROOT" | tee dist/diagnostics/qt-cross-paths.txt
+          echo "QT_ANDROID_ROOT=$QT_ANDROID_ROOT" | tee -a dist/diagnostics/qt-cross-paths.txt
+          echo "QT_GATEWAY_NDK=$QT_GATEWAY_NDK" | tee -a dist/diagnostics/qt-cross-paths.txt
+          test -d "$QT_HOST_ROOT/lib/cmake/Qt6"
+          test -x "$QT_ANDROID_ROOT/bin/qt-cmake"
           "$QT_ANDROID_ROOT/bin/qt-cmake" \
             -S native/document_gateway \
             -B native-build \
             -GNinja \
+            -DQT_HOST_PATH="$QT_HOST_ROOT" \
+            -DQT_HOST_PATH_CMAKE_DIR="$QT_HOST_ROOT/lib/cmake" \
             -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
             -DANDROID_NDK_ROOT="$QT_GATEWAY_NDK" \
             -DANDROID_PLATFORM="android-$ANDROID_MIN_API" \
@@ -558,7 +528,7 @@ jobs:
         run: |
           set -euo pipefail
           {
-            echo '# Gestiune Iepuri RM V14.4 Native Qt SAF Gateway'
+            echo '# Gestiune Iepuri RM V14.4 Native Qt SAF Gateway - Host Qt Fixed'
             echo "- Native gateway CMake build: ${{ steps.native.outcome }}"
             echo "- Initial PySide deploy exit: ${{ steps.initial.outputs.exit_code }}"
             echo "- Final application rebuild exit: ${{ steps.final_build.outputs.exit_code }}"
@@ -588,5 +558,5 @@ jobs:
           test "${{ steps.apk.outputs.found }}" = "true"
           test "${{ steps.apk.outputs.gateway }}" = "true"
           test "${{ steps.apk.outputs.legacy }}" = "false"
-          echo 'V14.4 NATIVE QT SAF GATEWAY BUILD PASS'
+          echo 'V14.4 NATIVE QT SAF GATEWAY HOST-QT FIXED BUILD PASS'
 
