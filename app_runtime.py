@@ -5,8 +5,9 @@ from ui_mobile.design_system import APP_STYLE
 from ui_mobile import main_window
 from ui_mobile.pedigree_editor import install_into as install_pedigree_editor
 from ui_mobile.pedigree_view import install_into as install_pedigree_view
+from ui_mobile.app_customization import install_into as install_customization
 
-APP_VERSION = '14.7'
+APP_VERSION = '14.8'
 
 
 def run_app():
@@ -24,6 +25,7 @@ def run_app():
     app.setStyleSheet(APP_STYLE)
     install_pedigree_editor(main_window)
     install_pedigree_view(main_window)
+    install_customization(main_window, APP_STYLE)
     window = main_window.MobileMainWindow()
     window.resize(430, 820)
     window.show()
