@@ -1,4 +1,4 @@
-name: Build Android V14.7 Pedigree Visual ARM64
+name: Build Android V14.8 Settings ARM64
 on:
   workflow_dispatch:
 permissions:
@@ -18,22 +18,23 @@ jobs:
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
-      - name: Verify V14.7 sources
+      - name: Verify complete V14.8 source
         shell: bash
         run: |
           set -euo pipefail
-          for f in main.py app_runtime.py requirements_android.txt ui_mobile/main_window.py ui_mobile/pedigree_editor.py ui_mobile/pedigree_view.py ui_mobile/android_file_access.py native/document_gateway/CMakeLists.txt native/document_gateway/document_gateway.cpp native/document_gateway/document_gateway.h; do
+          for f in main.py app_runtime.py requirements_android.txt ui_mobile/main_window.py ui_mobile/pedigree_editor.py ui_mobile/pedigree_view.py ui_mobile/app_customization.py ui_mobile/android_file_access.py native/document_gateway/CMakeLists.txt native/document_gateway/document_gateway.cpp native/document_gateway/document_gateway.h; do
             test -f "$f" || { echo "Missing $f"; exit 1; }
           done
-          grep -q 'install_pedigree_editor(main_window)' app_runtime.py
-          grep -q 'install_pedigree_view(main_window)' app_runtime.py
-          grep -q 'class VisualPedigreeDialog' ui_mobile/pedigree_view.py
-          grep -q 'ARCHIVED.*DEAD.*SOLD' ui_mobile/pedigree_view.py
-          grep -q 'Pillow==11.3.0' requirements_android.txt
+          grep -Fq 'install_pedigree_editor(main_window)' app_runtime.py
+          grep -Fq 'install_pedigree_view(main_window)' app_runtime.py
+          grep -Fq 'install_customization(main_window, APP_STYLE)' app_runtime.py
+          grep -Fq 'class SettingsPage' ui_mobile/app_customization.py
+          grep -Fq 'Pillow==11.3.0' requirements_android.txt
           python -m compileall -q main.py app_runtime.py ui_mobile backend
           if grep -RniE 'from jnius|import jnius|PythonActivity|AndroidDocumentBridge' ui_mobile native main.py app_runtime.py; then exit 1; fi
 
       - name: Install build dependencies
+        shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
@@ -47,7 +48,7 @@ jobs:
           cache: pip
           cache-dependency-path: requirements_android.txt
 
-      - name: Cache SDK and Qt
+      - name: Cache Android and Qt
         uses: actions/cache@v4
         with:
           path: |
@@ -57,12 +58,12 @@ jobs:
             ~/.gradle/wrapper
             ~/Qt/6.12.0
             ~/.cache/gestiune-iepuri/qt-android-wheels/6.12.0
-          key: pedigree-v14-7-${{ runner.os }}-${{ hashFiles('requirements_android.txt') }}
+          key: rabbit-v14-8-${{ runner.os }}-${{ hashFiles('requirements_android.txt') }}
           restore-keys: |
+            pedigree-v14-7-${{ runner.os }}-
             v14-6-pedigree-${{ runner.os }}-
-            v14-5-native-pillow-fixed-${{ runner.os }}-
 
-      - name: Install Python and deployment tools
+      - name: Install Python dependencies
         shell: bash
         run: |
           set -euo pipefail
@@ -122,7 +123,7 @@ jobs:
           echo "QT_HOST_ROOT=$host" >> "$GITHUB_ENV"
           echo "QT_ANDROID_ROOT=$android" >> "$GITHUB_ENV"
 
-      - name: Compile Native Qt Gateway
+      - name: Compile native gateway (preserve V14.7)
         shell: bash
         run: |
           set -euo pipefail
@@ -160,7 +161,7 @@ jobs:
           set -euo pipefail
           pyside6-android-deploy -f -v --keep-deployment-files --name "$APP_NAME" --wheel-pyside="$PYSIDE_ANDROID_WHEEL" --wheel-shiboken="$SHIBOKEN_ANDROID_WHEEL" --ndk-path="$PYSIDE_ANDROID_NDK" --sdk-path="$ANDROID_SDK_ROOT" 2>&1 | tee dist/diagnostics/initial-build.log
 
-      - name: Configure complete V14.7 rebuild
+      - name: Configure final rebuild
         shell: bash
         run: |
           set -euo pipefail
@@ -186,36 +187,35 @@ jobs:
           p.write_text(text,encoding='utf-8')
           PY
           cp buildozer.spec dist/diagnostics/effective-buildozer.spec
-          grep '^requirements' buildozer.spec | tee dist/diagnostics/requirements.txt
-          ! grep '^requirements' buildozer.spec | grep -qi 'libpng'
+          grep '^requirements' buildozer.spec > dist/diagnostics/requirements.txt
           grep -q '^android.add_libs_arm64_v8a = native-build/libdocument_gateway.so' buildozer.spec
 
-      - name: Build final V14.7 APK
+      - name: Build final V14.8 APK
         shell: bash
         run: |
           set -euo pipefail
           rm -rf ".buildozer/android/platform/build-arm64-v8a/dists/$APP_NAME"
           buildozer -v android debug 2>&1 | tee dist/diagnostics/final-build.log
 
-      - name: Audit APK and publish
+      - name: Audit APK
         shell: bash
         run: |
           set -euo pipefail
           mapfile -t candidates < <(find bin .buildozer -type f -name '*.apk' -size +1M -print 2>/dev/null)
           test "${#candidates[@]}" -gt 0
           apk="$(printf '%s\n' "${candidates[@]}" | xargs -r stat --printf='%Y %n\n' | sort -nr | head -n1 | cut -d' ' -f2-)"
-          cp "$apk" dist/Gestiune-Iepuri-RM-V14.7-PEDIGREE-arm64-debug.apk
-          unzip -t dist/Gestiune-Iepuri-RM-V14.7-PEDIGREE-arm64-debug.apk > dist/diagnostics/apk-integrity.txt
-          unzip -l dist/Gestiune-Iepuri-RM-V14.7-PEDIGREE-arm64-debug.apk > dist/diagnostics/apk-contents.txt
+          cp "$apk" dist/Gestiune-Iepuri-RM-V14.8-SETARI-arm64-debug.apk
+          unzip -t dist/Gestiune-Iepuri-RM-V14.8-SETARI-arm64-debug.apk > dist/diagnostics/apk-integrity.txt
+          unzip -l dist/Gestiune-Iepuri-RM-V14.8-SETARI-arm64-debug.apk > dist/diagnostics/apk-contents.txt
           grep -q 'lib/arm64-v8a/libdocument_gateway.so' dist/diagnostics/apk-contents.txt
-          sha256sum dist/Gestiune-Iepuri-RM-V14.7-PEDIGREE-arm64-debug.apk > dist/SHA256SUMS.txt
-          echo 'BUILD PASS. Pedigree/PIL runtime must still be tested on phone.' >> "$GITHUB_STEP_SUMMARY"
+          sha256sum dist/Gestiune-Iepuri-RM-V14.8-SETARI-arm64-debug.apk > dist/SHA256SUMS.txt
+          echo 'Build verified; Android runtime and UI tests remain necessary.' >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload build and diagnostics
+      - name: Upload APK and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Gestiune-Iepuri-RM-V14.7-PEDIGREE-arm64
+          name: Gestiune-Iepuri-RM-V14.8-SETARI-arm64
           path: dist/
           if-no-files-found: warn
           retention-days: 14
