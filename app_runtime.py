@@ -3,9 +3,10 @@ from PySide6.QtWidgets import QApplication
 from backend.database.database import init_database
 from ui_mobile.design_system import APP_STYLE
 from ui_mobile import main_window
-from ui_mobile.pedigree_editor import install_into
+from ui_mobile.pedigree_editor import install_into as install_pedigree_editor
+from ui_mobile.pedigree_view import install_into as install_pedigree_view
 
-APP_VERSION = '14.6'
+APP_VERSION = '14.7'
 
 
 def run_app():
@@ -21,7 +22,8 @@ def run_app():
     app.setOrganizationName('RabbitSoft')
     app.setApplicationVersion(APP_VERSION)
     app.setStyleSheet(APP_STYLE)
-    install_into(main_window)
+    install_pedigree_editor(main_window)
+    install_pedigree_view(main_window)
     window = main_window.MobileMainWindow()
     window.resize(430, 820)
     window.show()
