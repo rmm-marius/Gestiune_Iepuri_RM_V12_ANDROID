@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 
 from PySide6.QtCore import Qt, QDate, QObject, QThread, Signal
+from PySide6.QtGui import QTextCharFormat, QColor, QFont
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -22,6 +23,11 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSpinBox,
     QStackedWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
+    QCalendarWidget,
+    QSizePolicy,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -65,7 +71,30 @@ from ui_mobile.android_file_access import (
 )
 
 
-APP_VERSION = "14.0"
+APP_VERSION = "14.9"
+
+
+
+def age_in_days(birth_date):
+    """Vârsta calculată din data nașterii, fără a modifica datele salvate."""
+    if not birth_date:
+        return None
+    try:
+        born = date.fromisoformat(str(birth_date)[:10])
+    except (ValueError, TypeError):
+        return None
+    delta = (date.today() - born).days
+    return delta if delta >= 0 else None
+
+
+def age_in_months(birth_date):
+    days = age_in_days(birth_date)
+    return None if days is None else round(days / 30.4375, 1)
+
+
+def age_label(birth_date):
+    months = age_in_months(birth_date)
+    return '-' if months is None else f'{months:.1f} luni'.replace('.', ',')
 
 ACTIVE_STATUSES = [
     "ACTIVE",
@@ -342,14 +371,15 @@ class HomePage(BaseScrollPage):
         health_manager = HealthManager(self.db)
         due_health = health_manager.due(days=30)
 
-        self.content_layout.addWidget(
-            create_card(
-                "De rezolvat",
-                f"Fătări în următoarele 7 zile: {len(due_births)}",
-                f"Fătări întârziate: {len(overdue_births)}",
-                f"Scadențe medicale: {len(due_health)}",
-            )
-        )
+        self.content_layout.addWidget(title("De rezolvat"))
+        for label, count, target, action in (
+            ("Fătări în următoarele 7 zile", len(due_births), "reproduction", "due"),
+            ("Fătări întârziate", len(overdue_births), "reproduction", "overdue"),
+            ("Scadențe medicale", len(due_health), "health", None),
+        ):
+            alert = button(f"{label}: {count}  ›")
+            alert.clicked.connect(lambda checked=False, k=target, act=action: self.navigate_callback(k, act))
+            self.content_layout.addWidget(alert)
 
         today = date.today()
         year_month = today.strftime("%Y-%m")
@@ -844,6 +874,7 @@ class RabbitDetailsDialog(QDialog):
         self.body_layout.addWidget(
             create_card(
                 "Date",
+                f"Vârstă: {age_label(rabbit.birth_date)}",
                 (
                     "Naștere: "
                     f"{safe_date_text(rabbit.birth_date)}"
@@ -972,6 +1003,10 @@ class RabbitDetailsDialog(QDialog):
         )
         self.body_layout.addWidget(pedigree_button)
 
+        descendants_button = button("Vezi urmașii")
+        descendants_button.clicked.connect(self.show_descendants)
+        self.body_layout.addWidget(descendants_button)
+
         archive_button = button("Arhivează")
         archive_button.clicked.connect(
             self.archive_rabbit
@@ -1013,6 +1048,24 @@ class RabbitDetailsDialog(QDialog):
             rabbit,
             self,
         )
+        dialog.exec()
+
+    def show_descendants(self):
+        parent = self.parentWidget()
+        while parent is not None and not hasattr(parent, "navigate"):
+            parent = parent.parentWidget()
+        if parent is not None and "descendants" in getattr(parent, "pages", {}):
+            self.accept()
+            parent.navigate("descendants")
+            parent.pages["descendants"].select_rabbit(self.rabbit_id)
+            return
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Urmași")
+        layout = QVBoxLayout(dialog)
+        page = DescendantsPage(self.db)
+        page.select_rabbit(self.rabbit_id)
+        layout.addWidget(page)
+        dialog.resize(420, 720)
         dialog.exec()
 
     def archive_rabbit(self):
@@ -1116,6 +1169,11 @@ class HerdPage(BaseScrollPage):
         filters.addWidget(self.filter_info)
 
         self.root.insertLayout(2, filters)
+        self.view_mode = QComboBox()
+        self.view_mode.addItem("Fișe pentru telefon", "CARDS")
+        self.view_mode.addItem("Tabel detaliat (derulare orizontală)", "TABLE")
+        self.view_mode.currentIndexChanged.connect(self.refresh)
+        self.root.insertWidget(3, self.view_mode)
         self.refresh()
 
     def current_statuses(self):
@@ -1182,8 +1240,38 @@ class HerdPage(BaseScrollPage):
                 muted("Nu există rezultate pentru filtrele selectate.")
             )
 
+        if self.view_mode.currentData() == "TABLE":
+            columns = ["Cod", "Sex", "Status", "Naștere", "Luni", "Tatuaj", "Rasă", "Linie", "Culoare", "Cușcă", "Greutate kg", "Tată", "Mamă", "Cuib origine"]
+            table = QTableWidget(len(rows), len(columns))
+            table.setHorizontalHeaderLabels(columns)
+            table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+            table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+            table.setMinimumHeight(360)
+            table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+            table.verticalHeader().setVisible(False)
+            table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+            for row_index, rabbit in enumerate(rows):
+                father = self.db.get(Rabbit, rabbit.father_id) if rabbit.father_id else None
+                mother = self.db.get(Rabbit, rabbit.mother_id) if rabbit.mother_id else None
+                values = [rabbit.name, rabbit.sex, status_text(rabbit.status), safe_date_text(rabbit.birth_date),
+                          age_label(rabbit.birth_date), rabbit.tattoo, rabbit.breed, rabbit.line,
+                          rabbit.color, rabbit.cage_code,
+                          f"{rabbit.weight_kg:.3f}" if rabbit.weight_kg is not None else "",
+                          father.name if father else rabbit.father_name_external,
+                          mother.name if mother else rabbit.mother_name_external, rabbit.origin_litter_id]
+                for column_index, value in enumerate(values):
+                    item = QTableWidgetItem(str(value) if value is not None else "")
+                    item.setData(Qt.ItemDataRole.UserRole, rabbit.id)
+                    table.setItem(row_index, column_index, item)
+            table.cellDoubleClicked.connect(lambda r, c, widget=table: self.open_details(widget.item(r, 0).data(Qt.ItemDataRole.UserRole)))
+            self.content_layout.addWidget(muted("Atinge de două ori un rând pentru fișa completă. Glisează orizontal pentru cele 14 coloane."))
+            self.content_layout.addWidget(table)
+            self.content_layout.addStretch()
+            return
+
         for rabbit in rows:
             lines = [
+                f"Vârstă: {age_label(rabbit.birth_date)}",
                 (
                     f"{'Femelă' if rabbit.sex == 'F' else 'Mascul'}"
                     f" · {status_text(rabbit.status)}"
@@ -2024,6 +2112,8 @@ class ReproductionPage(BaseScrollPage):
 
         self.status_filter = QComboBox()
         self.status_filter.addItem("Toate", "ALL")
+        self.status_filter.addItem("Fătări în 7 zile", "DUE")
+        self.status_filter.addItem("Fătări întârziate", "OVERDUE")
         self.status_filter.addItem("Montate", "MONTATA")
         self.status_filter.addItem("Fătate", "FATATA")
         self.status_filter.addItem(
@@ -2042,6 +2132,9 @@ class ReproductionPage(BaseScrollPage):
             2,
             self.status_filter,
         )
+        self.root.insertWidget(3, muted(
+            "Calendarul zilnic este disponibil în Mai mult > Calendar reproducție."
+        ))
 
         self.refresh()
 
@@ -2054,12 +2147,13 @@ class ReproductionPage(BaseScrollPage):
 
         rows = self.manager.all_records()
 
-        if selected_status != "ALL":
-            rows = [
-                row
-                for row in rows
-                if row.status == selected_status
-            ]
+        if selected_status in ("DUE", "OVERDUE"):
+            subset = (self.manager.due_soon_records(days=7) if selected_status == "DUE"
+                      else self.manager.overdue_records())
+            ids = {r.id for r in subset}
+            rows = [r for r in rows if r.id in ids]
+        elif selected_status != "ALL":
+            rows = [r for r in rows if r.status == selected_status]
 
         if not rows:
             self.content_layout.addWidget(
@@ -2123,6 +2217,10 @@ class ReproductionPage(BaseScrollPage):
                     ),
                     f"Montă: {record.mating_date}",
                     due_text,
+                    (f"Zile puii: {age_in_days(record.birth_date)}"
+                     if age_in_days(record.birth_date) is not None
+                     else "Zile puii: -"),
+                    f"Luni puii: {age_label(record.birth_date)}",
                     (
                         f"Născuți: {record.kits_born or 0}"
                         f" · Vii: {record.kits_alive or 0}"
@@ -2154,6 +2252,120 @@ class ReproductionPage(BaseScrollPage):
             self.refresh_all_callback,
             self,
         )
+        dialog.exec()
+        self.refresh()
+
+
+class ReproductionCalendarPage(BaseScrollPage):
+    """Calendar de reproducție, exclusiv informativ, din datele deja salvate."""
+    def __init__(self, db):
+        super().__init__("Calendar reproducție")
+        self.db = db
+        self.manager = ReproductionManager(db)
+        self.calendar = QCalendarWidget()
+        self.calendar.setGridVisible(True)
+        self.calendar.setMinimumHeight(300)
+        self.calendar.selectionChanged.connect(self.refresh)
+        self.calendar.currentPageChanged.connect(self.mark_days)
+        self.root.insertWidget(1, self.calendar)
+        self.refresh()
+
+    def mark_days(self, *_):
+        year, month = self.calendar.yearShown(), self.calendar.monthShown()
+        for day in range(1, 32):
+            d = QDate(year, month, day)
+            if d.isValid():
+                self.calendar.setDateTextFormat(d, QTextCharFormat())
+        colors = {"mating_date": "#2469bb", "expected_birth": "#cc8013", "birth_date": "#168451"}
+        for record in self.manager.all_records():
+            for field, color in colors.items():
+                value = getattr(record, field, None)
+                d = QDate.fromString(str(value)[:10], "yyyy-MM-dd") if value else QDate()
+                if d.isValid() and d.year() == year and d.month() == month:
+                    fmt = QTextCharFormat()
+                    fmt.setBackground(QColor(color))
+                    fmt.setForeground(QColor("#ffffff"))
+                    fmt.setFontWeight(QFont.Weight.Bold)
+                    self.calendar.setDateTextFormat(d, fmt)
+
+    def refresh(self):
+        self.mark_days()
+        clear_layout(self.content_layout)
+        selected = self.calendar.selectedDate().toString("yyyy-MM-dd")
+        records = self.manager.all_records()
+        events = []
+        for record in records:
+            for field, label in (
+                ("mating_date", "Montă"),
+                ("expected_birth", "Fătare estimată"),
+                ("birth_date", "Fătare reală"),
+            ):
+                value = getattr(record, field, None)
+                if value and str(value)[:10] == selected:
+                    events.append((record, label))
+        self.content_layout.addWidget(create_card(
+            "Ziua selectată", selected, f"Evenimente: {len(events)}"
+        ))
+        if not events:
+            self.content_layout.addWidget(muted("Nu există evenimente în această zi."))
+        for record, label in events:
+            female = self.db.get(Rabbit, record.female_id) if record.female_id else None
+            male = self.db.get(Rabbit, record.male_id) if record.male_id else None
+            self.content_layout.addWidget(create_clickable_card(
+                f"{label}: {record.litter_id}",
+                [f"Mamă: {female.name if female else record.female_id}",
+                 f"Tată: {male.name if male else record.male_id}",
+                 f"Status: {reproduction_status_text(record.status)}"],
+                lambda rid=record.id: self.open_record(rid),
+            ))
+        self.content_layout.addStretch()
+
+    def open_record(self, record_id):
+        dialog = ReproductionDetailsDialog(self.db, record_id, self.refresh, self)
+        dialog.exec()
+        self.refresh()
+
+
+class LittersPage(BaseScrollPage):
+    """Listă separată de cuiburi, cu vârsta puilor calculată automat."""
+    def __init__(self, db):
+        super().__init__("Cuiburi")
+        self.db = db
+        self.manager = ReproductionManager(db)
+        self.refresh()
+
+    def refresh(self):
+        clear_layout(self.content_layout)
+        records = [r for r in self.manager.all_records() if r.birth_date]
+        self.content_layout.addWidget(muted(f"Cuiburi cu fătare înregistrată: {len(records)}"))
+        columns = ["Cuib", "Mamă", "Tată", "Data fătării", "Pui vii", "Zile puii", "Luni puii", "Status"]
+        table = QTableWidget(len(records), len(columns))
+        table.setHorizontalHeaderLabels(columns)
+        table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        table.setMinimumHeight(380)
+        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        table.setHorizontalScrollMode(QTableWidget.ScrollMode.ScrollPerPixel)
+        table.verticalHeader().setVisible(False)
+        for row, record in enumerate(records):
+            male = self.db.get(Rabbit, record.male_id)
+            female = self.db.get(Rabbit, record.female_id)
+            values = [record.litter_id, female.name if female else record.female_id,
+                      male.name if male else record.male_id, safe_date_text(record.birth_date),
+                      record.kits_alive or 0,
+                      age_in_days(record.birth_date), age_label(record.birth_date),
+                      reproduction_status_text(record.status)]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem(str(value) if value is not None else "-")
+                item.setData(Qt.ItemDataRole.UserRole, record.id)
+                table.setItem(row, col, item)
+        table.cellDoubleClicked.connect(lambda row, col, widget=table: self.open_record(widget.item(row, 0).data(Qt.ItemDataRole.UserRole)))
+        self.content_layout.addWidget(muted("Glisează orizontal pentru toate coloanele; atinge de două ori pentru administrarea cuibului."))
+        self.content_layout.addWidget(table)
+        self.content_layout.addStretch()
+
+    def open_record(self, record_id):
+        dialog = ReproductionDetailsDialog(self.db, record_id, self.refresh, self)
         dialog.exec()
         self.refresh()
 
@@ -2292,7 +2504,7 @@ class GeneticsPage(QWidget):
         self.area.setHorizontalScrollBarPolicy(
             Qt.ScrollBarPolicy.ScrollBarAlwaysOff
         )
-        self.area.setMinimumHeight(220)
+        self.area.setMinimumHeight(280)
 
         self.body = QWidget()
         self.recommendations_layout = QVBoxLayout(
@@ -2325,6 +2537,13 @@ class GeneticsPage(QWidget):
             self.show_pedigree
         )
         root.addWidget(pedigree_button)
+
+        wright_button = button("Coeficient Wright individual")
+        wright_button.clicked.connect(self.analyze_individual_wright)
+        root.addWidget(wright_button)
+        self.wright_result = muted("Selectează un iepure și calculează coeficientul Wright.")
+        self.wright_result.setWordWrap(True)
+        root.addWidget(self.wright_result)
 
         self.refresh()
 
@@ -2518,6 +2737,26 @@ class GeneticsPage(QWidget):
         )
         self.analyze()
 
+    def analyze_individual_wright(self):
+        rabbit_id = self.pedigree_rabbit_combo.currentData()
+        if rabbit_id is None:
+            self.wright_result.setText("Selectează mai întâi un iepure.")
+            return
+        rabbit = self.db.get(Rabbit, rabbit_id)
+        if rabbit is None:
+            self.wright_result.setText("Iepurele nu mai există în baza de date.")
+            return
+        try:
+            from backend.genetics.pedigree_engine import PedigreeEngine
+            coefficient = PedigreeEngine(self.db, Rabbit).calculate_wright(rabbit)
+            self.wright_result.setText(
+                f"{rabbit.name}: coeficient Wright = {coefficient:.2f}% "
+                "(calculat din relațiile genealogice înregistrate). "
+                "Strămoșii necunoscuți pot limita interpretarea."
+            )
+        except Exception as error:
+            message_error(self, "Analiză Wright", error)
+
     def show_pedigree(self):
         rabbit_id = (
             self.pedigree_rabbit_combo.currentData()
@@ -2707,7 +2946,10 @@ class HealthPage(BaseScrollPage):
             self.add_event
         )
         self.root.insertWidget(1, add_button)
-
+        self.health_search = QLineEdit()
+        self.health_search.setPlaceholderText("Caută iepure, tratament, vaccin, produs...")
+        self.health_search.textChanged.connect(self.refresh)
+        self.root.insertWidget(2, self.health_search)
         self.refresh()
 
     def refresh(self):
@@ -2758,6 +3000,14 @@ class HealthPage(BaseScrollPage):
         )
 
         rows = self.manager.all()
+        term = self.health_search.text().strip().casefold()
+        if term:
+            rows = [record for record in rows if term in " ".join([
+                str(getattr(record, "event_type", "") or ""),
+                str(getattr(record, "product", "") or ""),
+                str(getattr(record, "notes", "") or ""),
+                str(getattr(self.db.get(Rabbit, record.rabbit_id), "name", "") or ""),
+            ]).casefold()]
 
         if not rows:
             self.content_layout.addWidget(
@@ -3807,6 +4057,69 @@ class DataToolsPage(BaseScrollPage):
             )
 
 
+class ReportsPage(BaseScrollPage):
+    """Rapoarte lunare din înregistrările SQLite existente, fără export."""
+    def __init__(self, db):
+        super().__init__("Rapoarte")
+        self.db = db
+        self.period = QLineEdit(date.today().strftime("%Y-%m"))
+        self.period.setPlaceholderText("AAAA-LL")
+        self.period.returnPressed.connect(self.refresh)
+        self.root.insertWidget(1, self.period)
+        refresh_button = button("Actualizează raportul", True)
+        refresh_button.clicked.connect(self.refresh)
+        self.root.insertWidget(2, refresh_button)
+        self.refresh()
+
+    def refresh(self):
+        clear_layout(self.content_layout)
+        period = self.period.text().strip()
+        try:
+            year, month = map(int, period.split("-"))
+            if not (1900 <= year <= 2100 and 1 <= month <= 12):
+                raise ValueError("Perioadă în afara intervalului")
+            if period != f"{year:04d}-{month:02d}":
+                raise ValueError("Format invalid")
+        except (ValueError, AssertionError):
+            self.content_layout.addWidget(muted("Perioadă invalidă. Folosește AAAA-LL."))
+            return
+        finances = self.db.query(FinancialRecord).filter(
+            FinancialRecord.entry_date.like(period + "%")
+        ).all()
+        income = sum(float(r.amount or 0) for r in finances if r.direction == "VENIT")
+        costs = sum(float(r.amount or 0) for r in finances if r.direction == "CHELTUIALA")
+        self.content_layout.addWidget(create_card(
+            f"Finanțe {period}",
+            f"Înregistrări: {len(finances)}",
+            f"Venituri: {income:.2f} lei",
+            f"Cheltuieli: {costs:.2f} lei",
+            f"Sold: {income-costs:+.2f} lei",
+        ))
+        events = self.db.query(HerdEvent).filter(
+            HerdEvent.event_date.like(period + "%")
+        ).all()
+        counts = {}
+        for event in events:
+            key = str(event.event_type or "Necunoscut")
+            counts[key] = counts.get(key, 0) + 1
+        self.content_layout.addWidget(create_card(
+            f"Mortalitate și ieșiri {period}",
+            f"Total evenimente: {len(events)}",
+            *([f"{key}: {value}" for key, value in sorted(counts.items())] or ["Fără evenimente"]),
+        ))
+        records = self.db.query(ReproductionRecord).all()
+        matings = sum(1 for r in records if str(r.mating_date or "").startswith(period))
+        births = [r for r in records if str(r.birth_date or "").startswith(period)]
+        self.content_layout.addWidget(create_card(
+            f"Performanță reproducție {period}",
+            f"Monte: {matings}",
+            f"Fătări: {len(births)}",
+            f"Pui născuți: {sum(int(r.kits_born or 0) for r in births)}",
+            f"Pui vii înregistrați: {sum(int(r.kits_alive or 0) for r in births)}",
+        ))
+        self.content_layout.addStretch()
+
+
 class MorePage(BaseScrollPage):
     def __init__(self, navigate_callback):
         super().__init__("Mai mult")
@@ -3819,21 +4132,21 @@ class MorePage(BaseScrollPage):
 
         sections = [
             (
-                "Gestiune",
+                "Efectiv și genealogie",
                 [
-                    ("Sănătate", "health"),
-                    ("Greutate", "weight"),
                     ("Cuști", "cages"),
-                    ("Finanțe", "finance"),
+                    ("Greutate", "weight"),
+                    ("Urmași", "descendants"),
+                    ("Cuiburi", "litters"),
+                    ("Calendar reproducție", "calendar"),
                 ],
             ),
             (
-                "Date",
+                "Sănătate și rapoarte",
                 [
-                    (
-                        "Backup / Import / Export",
-                        "data",
-                    ),
+                    ("Sănătate", "health"),
+                    ("Finanțe", "finance"),
+                    ("Rapoarte lunare", "reports"),
                 ],
             ),
         ]
@@ -3870,6 +4183,125 @@ class MorePage(BaseScrollPage):
         self.content_layout.addStretch()
 
 
+
+
+class DescendantsPage(BaseScrollPage):
+    """Descendenți identificați în efectiv și pui încă netransferați din cuiburi."""
+    def __init__(self, db, open_rabbit_callback=None):
+        super().__init__("Urmași")
+        self.db = db
+        self.selected_id = None
+        self.open_rabbit_callback = open_rabbit_callback
+        self.selector = QComboBox()
+        self.selector.currentIndexChanged.connect(self._selection_changed)
+        self.root.insertWidget(1, self.selector)
+        self.refresh()
+
+    def select_rabbit(self, rabbit_id):
+        self.selected_id = rabbit_id
+        self.refresh()
+
+    def _selection_changed(self, _index=0):
+        self.selected_id = self.selector.currentData()
+        self._render()
+
+    def refresh(self):
+        rabbits = self.db.query(Rabbit).filter(
+            ~Rabbit.status.in_(list(BLOCKED_STATUSES))
+        ).order_by(Rabbit.name).all()
+        self.selector.blockSignals(True)
+        self.selector.clear()
+        for rabbit in rabbits:
+            self.selector.addItem(rabbit.name, rabbit.id)
+        if self.selected_id is not None:
+            index = self.selector.findData(self.selected_id)
+            if index >= 0:
+                self.selector.setCurrentIndex(index)
+        self.selected_id = self.selector.currentData()
+        self.selector.blockSignals(False)
+        self._render()
+
+    def _render(self):
+        clear_layout(self.content_layout)
+        if self.selected_id is None:
+            self.content_layout.addWidget(muted("Selectează un iepure."))
+            return
+        rabbits = self.db.query(Rabbit).all()
+        children_by_parent = {}
+        for rabbit in rabbits:
+            for parent_id in {rabbit.father_id, rabbit.mother_id} - {None, rabbit.id}:
+                children_by_parent.setdefault(parent_id, []).append(rabbit)
+        litters = self.db.query(ReproductionRecord).all()
+        litters_by_parent = {}
+        for litter in litters:
+            for parent_id in {litter.male_id, litter.female_id} - {None}:
+                litters_by_parent.setdefault(parent_id, []).append(litter)
+        transferred_by_litter = {}
+        for rabbit in rabbits:
+            if rabbit.origin_litter_id:
+                transferred_by_litter[rabbit.origin_litter_id] = (
+                    transferred_by_litter.get(rabbit.origin_litter_id, 0) + 1
+                )
+        queue = [(self.selected_id, 0)]
+        visited = {self.selected_id}
+        seen_litters = set()
+        named_count = 0
+        group_count = 0
+        while queue:
+            parent_id, depth = queue.pop(0)
+            for child in children_by_parent.get(parent_id, []):
+                if child.id in visited:
+                    continue
+                visited.add(child.id)
+                queue.append((child.id, depth + 1))
+                named_count += 1
+                generation = depth + 1
+                label = {1: "Copil", 2: "Nepot", 3: "Strănepot"}.get(
+                    generation, f"Generația {generation}"
+                )
+                card = create_clickable_card(
+                    f"{label}: {child.name}",
+                    [f"Sex: {child.sex or '-'} · Status: {status_text(child.status)}",
+                     f"Naștere: {safe_date_text(child.birth_date)}",
+                     f"Vârstă: {age_label(child.birth_date)}",
+                     f"Cuib origine: {child.origin_litter_id or '-'}"],
+                    lambda rid=child.id: self._open_rabbit(rid),
+                )
+                self.content_layout.addWidget(card)
+            for litter in litters_by_parent.get(parent_id, []):
+                if litter.litter_id in seen_litters or not litter.birth_date:
+                    continue
+                seen_litters.add(litter.litter_id)
+                transferred = max(
+                    int(litter.transferred_males or 0) + int(litter.transferred_females or 0),
+                    transferred_by_litter.get(litter.litter_id, 0),
+                )
+                # kits_alive is the latest documented count; transferred kits
+                # are already represented as individual rabbits.
+                remaining = max(0, int(litter.kits_alive or 0) - transferred)
+                if remaining <= 0:
+                    continue
+                group_count += remaining
+                self.content_layout.addWidget(create_card(
+                    f"Cuib {litter.litter_id} · generația {depth + 1}",
+                    f"Pui netransferați: {remaining} (grup, fără identificatori individuali)",
+                    f"Naștere: {safe_date_text(litter.birth_date)}",
+                    f"Zile puii: {age_in_days(litter.birth_date)}",
+                    f"Luni puii: {age_label(litter.birth_date)}",
+                ))
+        self.content_layout.insertWidget(0, create_card(
+            "Rezumat urmași",
+            f"Urmași identificați individual: {named_count}",
+            f"Pui rămași în cuiburi (număr estimat din evidențe): {group_count}",
+        ))
+        if not (named_count or group_count):
+            self.content_layout.addWidget(muted("Nu există urmași documentați."))
+        self.content_layout.addStretch()
+
+    def _open_rabbit(self, rabbit_id):
+        dialog = RabbitDetailsDialog(self.db, rabbit_id, self.refresh, self)
+        dialog.exec()
+
 class MobileMainWindow(QWidget):
     def __init__(self):
         super().__init__()
@@ -3905,6 +4337,9 @@ class MobileMainWindow(QWidget):
                 self.refresh_all,
             ),
         )
+        self.add_page("descendants", DescendantsPage(self.db))
+        self.add_page("litters", LittersPage(self.db))
+        self.add_page("calendar", ReproductionCalendarPage(self.db))
         self.add_page(
             "reproduction",
             ReproductionPage(
@@ -3934,18 +4369,11 @@ class MobileMainWindow(QWidget):
                 self.refresh_all,
             ),
         )
+        self.add_page("reports", ReportsPage(self.db))
         self.add_page(
             "finance",
             FinancePage(
                 self.db,
-                self.refresh_all,
-            ),
-        )
-        self.add_page(
-            "data",
-            DataToolsPage(
-                self.db,
-                self.prepare_database_restore,
                 self.refresh_all,
             ),
         )
@@ -3965,11 +4393,14 @@ class MobileMainWindow(QWidget):
             ("Mai mult", "more"),
         ]
 
+        self.nav_buttons = {}
         for text_value, page_key in navigation_items:
-            navigation_button = QPushButton(
-                text_value
-            )
-            navigation_button.setMinimumHeight(54)
+            navigation_button = QPushButton(text_value)
+            navigation_button.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+            navigation_button.setMinimumWidth(0)
+            navigation_button.setFixedHeight(48)
+            navigation_button.setStyleSheet("font-size: 11px; padding: 2px 0px;")
+            self.nav_buttons[page_key] = navigation_button
             navigation_button.clicked.connect(
                 lambda _checked=False, key=page_key: (
                     self.navigate(key)
@@ -3990,12 +4421,19 @@ class MobileMainWindow(QWidget):
         self.stack.addWidget(page)
 
     def navigate(self, key, action=None):
+        if key == "data":
+            return  # Import/export/restore are intentionally unavailable on Android.
         page = self.pages.get(key)
 
         if page is None:
             return
 
         self.stack.setCurrentWidget(page)
+        for nav_key, nav_button in getattr(self, "nav_buttons", {}).items():
+            nav_button.setStyleSheet(
+                "font-size: 11px; padding: 2px 0px; font-weight: bold;"
+                if nav_key == key else "font-size: 11px; padding: 2px 0px;"
+            )
 
         refresh_method = getattr(
             page,
@@ -4005,6 +4443,10 @@ class MobileMainWindow(QWidget):
 
         if callable(refresh_method):
             refresh_method()
+
+        if key == "reproduction" and action in ("due", "overdue"):
+            set_combo_by_data(page.status_filter, "DUE" if action == "due" else "OVERDUE")
+            page.refresh()
 
         if action == "current" and key == "herd":
             page.show_current_herd()
