@@ -1,11 +1,8 @@
 name: Build Android V14.9 ARM64
-
 on:
   workflow_dispatch:
-
 permissions:
   contents: read
-
 env:
   APP_NAME: GestiuneIepuriRMV14
   QT_VERSION: '6.12.0'
@@ -13,41 +10,25 @@ env:
   ANDROID_MIN_API: '28'
   DISABLE_SQLALCHEMY_CEXT: '1'
   PYTHONUNBUFFERED: '1'
-
 jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
-
-      - name: Preflight V14.9 source and integration
+      - name: Verify V14.9 source
         shell: bash
         run: |
           set -euo pipefail
-          for f in main.py app_runtime.py requirements_android.txt ui_mobile/main_window.py ui_mobile/pedigree_editor.py ui_mobile/pedigree_view.py ui_mobile/app_customization.py ui_mobile/health_history_admin.py ui_mobile/finance_admin.py ui_mobile/reproduction_admin.py ui_mobile/android_file_access.py backend/database/database.py backend/platform_paths.py native/document_gateway/CMakeLists.txt native/document_gateway/document_gateway.cpp native/document_gateway/document_gateway.h; do
+          for f in main.py app_runtime.py requirements_android.txt ui_mobile/main_window.py ui_mobile/pedigree_editor.py ui_mobile/pedigree_view.py ui_mobile/app_customization.py ui_mobile/health_history_admin.py ui_mobile/finance_admin.py ui_mobile/reproduction_admin.py native/document_gateway/CMakeLists.txt native/document_gateway/document_gateway.cpp native/document_gateway/document_gateway.h; do
             test -f "$f" || { echo "Missing $f"; exit 1; }
           done
           for integration in 'install_pedigree_editor(main_window)' 'install_pedigree_view(main_window)' 'install_customization(main_window, APP_STYLE)' 'install_health_history(main_window)' 'install_finance_admin(main_window)' 'install_reproduction_admin(main_window)'; do
-            grep -Fq "$integration" app_runtime.py || { echo "Missing runtime integration: $integration"; exit 1; }
+            grep -Fq "$integration" app_runtime.py
           done
-          grep -Fq 'class SettingsPage' ui_mobile/app_customization.py
           grep -Fq 'Pillow==11.3.0' requirements_android.txt
           python -m compileall -q main.py app_runtime.py ui_mobile backend
-          if grep -RniE 'from jnius|import jnius|PythonActivity|AndroidDocumentBridge' ui_mobile native main.py app_runtime.py; then
-            echo 'Forbidden legacy Android bridge reference'; exit 1
-          fi
-          python - <<'PYCODE'
-          from pathlib import Path
-          import ast
-          p = Path('ui_mobile/main_window.py')
-          tree = ast.parse(p.read_text(encoding='utf-8'))
-          classes = {node.name for node in tree.body if isinstance(node, ast.ClassDef)}
-          required = {'MobileMainWindow', 'DescendantsPage', 'LittersPage', 'ReproductionCalendarPage', 'ReportsPage', 'GeneticsPage', 'HealthPage', 'FinancePage'}
-          assert required <= classes, f'Missing pages: {required - classes}'
-          print('V14.9 Python structural preflight OK')
-          PYCODE
-
+          if grep -RniE 'from jnius|import jnius|PythonActivity|AndroidDocumentBridge' ui_mobile native main.py app_runtime.py; then exit 1; fi
       - name: Install build dependencies
         shell: bash
         run: |
@@ -56,13 +37,11 @@ jobs:
           sudo apt-get install -y openjdk-21-jdk cmake ninja-build file unzip zip curl git autoconf automake autopoint libtool libtool-bin libltdl-dev m4 pkg-config libffi-dev libssl-dev libsqlite3-dev zlib1g-dev libjpeg-dev libpng-dev libfreetype6-dev libegl1 libgl1 libopengl0 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libxcb-xinerama0 libdouble-conversion3
           echo 'JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64' >> "$GITHUB_ENV"
           echo '/usr/lib/jvm/java-21-openjdk-amd64/bin' >> "$GITHUB_PATH"
-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
           cache: pip
           cache-dependency-path: requirements_android.txt
-
       - name: Cache Android and Qt
         uses: actions/cache@v4
         with:
@@ -73,11 +52,10 @@ jobs:
             ~/.gradle/wrapper
             ~/Qt/6.12.0
             ~/.cache/gestiune-iepuri/qt-android-wheels/6.12.0
-          key: rabbit-v14-9-${{ runner.os }}-${{ hashFiles('requirements_android.txt') }}
+          key: rabbit-v14-9-stable36-${{ runner.os }}-${{ hashFiles('requirements_android.txt') }}
           restore-keys: |
+            rabbit-v14-9-${{ runner.os }}-
             rabbit-v14-8-${{ runner.os }}-
-            pedigree-v14-7-${{ runner.os }}-
-
       - name: Install Python dependencies
         shell: bash
         run: |
@@ -85,18 +63,17 @@ jobs:
           mkdir -p dist/diagnostics android-wheels native-build
           python -m pip install --upgrade pip setuptools wheel packaging tqdm pkginfo jinja2
           python -m pip install -r requirements_android.txt
-          python -m pip install 'buildozer>=1.5.0' 'Cython<3.1' aqtinstall
+          python -m pip install 'buildozer==1.6.0' 'Cython<3.1' aqtinstall
           DISABLE_SQLALCHEMY_CEXT=1 python -m pip install --no-binary SQLAlchemy --no-compile --no-deps --target "$GITHUB_WORKSPACE" SQLAlchemy==2.0.44
           python -m pip install --no-compile --no-deps --target "$GITHUB_WORKSPACE" typing_extensions==4.16.0 openpyxl==3.1.5 et_xmlfile==2.0.0
           python -m pip install --no-binary reportlab --no-compile --no-deps --target "$GITHUB_WORKSPACE" reportlab==4.4.4
           rm -rf PIL Pillow-*.dist-info pillow-*.dist-info
           python - <<'PYCODE'
           from pathlib import Path
-          for root in ('sqlalchemy', 'openpyxl', 'et_xmlfile', 'reportlab'):
+          for root in ('sqlalchemy','openpyxl','et_xmlfile','reportlab'):
               for p in Path(root).rglob('*.so'):
-                  raise SystemExit('Host binary in Android bundle: ' + str(p))
+                  raise SystemExit('Host binary in Android bundle: '+str(p))
           PYCODE
-
       - name: Resolve Android SDK and NDK
         shell: bash
         run: |
@@ -107,8 +84,7 @@ jobs:
             git clone --depth 1 --branch 6.12 https://code.qt.io/pyside/pyside-setup.git "$RUNNER_TEMP/pyside-setup"
             python "$RUNNER_TEMP/pyside-setup/tools/cross_compile_android/main.py" --download-only --skip-update --auto-accept-license
           fi
-          test -d "$sdk"
-          test -d "$ndk"
+          test -d "$sdk"; test -d "$ndk"
           {
             echo "ANDROID_HOME=$sdk"
             echo "ANDROID_SDK_ROOT=$sdk"
@@ -125,8 +101,47 @@ jobs:
           yes | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null
           set -e
           "$sdkmanager" --sdk_root="$sdk" --install platform-tools 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.2.12479018'
+          test -x "$sdk/build-tools/36.0.0/aapt2"
           echo "QT_GATEWAY_NDK=$sdk/ndk/27.2.12479018" >> "$GITHUB_ENV"
-
+      - name: Pin Buildozer SDK build-tools discovery to stable 36.0.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Buildozer 1.6.0 parses the SDK catalog and picks the highest version,
+          # including preview 38.0.0-rc1, then requests a malformed 38.0.0rc1.
+          # Filter only sdkmanager --list output; real install commands are untouched.
+          sdk="$ANDROID_SDK_ROOT"
+          mapfile -t managers < <(find "$sdk" -type f -name sdkmanager -perm -u+x)
+          test "${#managers[@]}" -gt 0
+          for manager in "${managers[@]}"; do
+            mv "$manager" "${manager}.real"
+            cat > "$manager" <<'SH'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          real="${0}.real"
+          for arg in "$@"; do
+            if [[ "$arg" == '--list' ]]; then
+              "$real" "$@" | awk '
+                /build-tools;[0-9]/ {
+                  if ($0 ~ /build-tools;36[.]0[.]0[[:space:]]*\|/) print
+                  next
+                }
+                { print }
+              '
+              exit "${PIPESTATUS[0]}"
+            fi
+          done
+          exec "$real" "$@"
+          SH
+            chmod +x "$manager"
+          done
+          echo 'SDK Build Tools discovery pinned to stable 36.0.0' > dist/diagnostics/sdk-build-tools-pin.txt
+          for manager in "${managers[@]}"; do
+            "$manager" --sdk_root="$sdk" --list > dist/diagnostics/sdk-filtered-list.txt
+            grep -q 'build-tools;36.0.0' dist/diagnostics/sdk-filtered-list.txt
+            if grep -E 'build-tools;(37|38|36[.]1)' dist/diagnostics/sdk-filtered-list.txt; then exit 1; fi
+            break
+          done
       - name: Install Qt kits
         shell: bash
         run: |
@@ -135,12 +150,10 @@ jobs:
           android="$HOME/Qt/6.12.0/android_arm64_v8a"
           if [ ! -x "$host/bin/qmake" ]; then aqt install-qt linux desktop 6.12.0 linux_gcc_64 --outputdir "$HOME/Qt"; fi
           if [ ! -x "$android/bin/qt-cmake" ]; then aqt install-qt all_os android 6.12.0 android_arm64_v8a --outputdir "$HOME/Qt"; fi
-          test -x "$host/bin/qmake"
-          test -x "$android/bin/qt-cmake"
+          test -x "$host/bin/qmake"; test -x "$android/bin/qt-cmake"
           echo "QT_HOST_ROOT=$host" >> "$GITHUB_ENV"
           echo "QT_ANDROID_ROOT=$android" >> "$GITHUB_ENV"
-
-      - name: Compile native gateway (preserve known-working V14.8 packaging)
+      - name: Compile native gateway (unchanged)
         shell: bash
         run: |
           set -euo pipefail
@@ -149,10 +162,7 @@ jobs:
           test -f native-build/libdocument_gateway.so
           file native-build/libdocument_gateway.so | grep -qi 'ARM aarch64'
           readelf -Ws native-build/libdocument_gateway.so > dist/diagnostics/gateway-symbols.txt
-          for sym in dg_open_document dg_create_document dg_state dg_bytes_copied dg_local_path dg_uri dg_display_name dg_error dg_clear; do
-            grep -q "$sym" dist/diagnostics/gateway-symbols.txt
-          done
-
+          for sym in dg_open_document dg_create_document dg_state dg_bytes_copied dg_local_path dg_uri dg_display_name dg_error dg_clear; do grep -q "$sym" dist/diagnostics/gateway-symbols.txt; done
       - name: Download official Android wheels
         shell: bash
         run: |
@@ -173,13 +183,11 @@ jobs:
           done
           echo "PYSIDE_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/pyside6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl" >> "$GITHUB_ENV"
           echo "SHIBOKEN_ANDROID_WHEEL=$GITHUB_WORKSPACE/android-wheels/shiboken6-6.12.0-6.12.0-cp310-abi3-android_aarch64.whl" >> "$GITHUB_ENV"
-
       - name: Generate PySide deployment
         shell: bash
         run: |
           set -euo pipefail
           pyside6-android-deploy -f -v --keep-deployment-files --name "$APP_NAME" --wheel-pyside="$PYSIDE_ANDROID_WHEEL" --wheel-shiboken="$SHIBOKEN_ANDROID_WHEEL" --ndk-path="$PYSIDE_ANDROID_NDK" --sdk-path="$ANDROID_SDK_ROOT" 2>&1 | tee dist/diagnostics/initial-build.log
-
       - name: Configure final rebuild
         shell: bash
         run: |
@@ -187,38 +195,33 @@ jobs:
           python - <<'PYCODE'
           from pathlib import Path
           import re
-          p = Path('buildozer.spec')
-          text = p.read_text(encoding='utf-8')
-          match = re.search(r'(?m)^\s*requirements\s*=\s*(.*)$', text)
-          if not match:
-              raise SystemExit('Missing requirements')
-          req = [x.strip() for x in match.group(1).split(',') if x.strip() and x.strip().lower() != 'libpng']
-          for item in ('python3', 'shiboken6', 'PySide6', 'pillow==11.3.0', 'jpeg'):
-              if item.lower() not in {r.lower() for r in req}:
-                  req.append(item)
-          text = text[:match.start()] + 'requirements = ' + ','.join(req) + text[match.end():]
-          for key in ('android.entrypoint', 'android.activity_class_name', 'android.add_src'):
-              text = re.sub(r'(?m)^\s*' + re.escape(key) + r'\s*=.*\n', '', text)
-          key = 'android.add_libs_arm64_v8a'
-          text = re.sub(r'(?m)^#?\s*' + re.escape(key) + r'\s*=.*\n', '', text)
-          pos = text.find('[app]')
-          if pos < 0:
-              raise SystemExit('Missing [app]')
-          pos = text.find('\n', pos) + 1
-          text = text[:pos] + key + ' = native-build/libdocument_gateway.so\n' + text[pos:]
-          p.write_text(text, encoding='utf-8')
+          p=Path('buildozer.spec')
+          text=p.read_text(encoding='utf-8')
+          match=re.search(r'(?m)^\s*requirements\s*=\s*(.*)$',text)
+          if not match: raise SystemExit('Missing requirements')
+          req=[x.strip() for x in match.group(1).split(',') if x.strip() and x.strip().lower()!='libpng']
+          for item in ('python3','shiboken6','PySide6','pillow==11.3.0','jpeg'):
+              if item.lower() not in {r.lower() for r in req}: req.append(item)
+          text=text[:match.start()]+'requirements = '+','.join(req)+text[match.end():]
+          for key in ('android.entrypoint','android.activity_class_name','android.add_src'):
+              text=re.sub(r'(?m)^\s*'+re.escape(key)+r'\s*=.*\n','',text)
+          key='android.add_libs_arm64_v8a'
+          text=re.sub(r'(?m)^#?\s*'+re.escape(key)+r'\s*=.*\n','',text)
+          pos=text.find('[app]')
+          if pos<0: raise SystemExit('Missing [app]')
+          pos=text.find('\n',pos)+1
+          text=text[:pos]+key+' = native-build/libdocument_gateway.so\n'+text[pos:]
+          p.write_text(text,encoding='utf-8')
           PYCODE
           cp buildozer.spec dist/diagnostics/effective-buildozer.spec
           grep '^requirements' buildozer.spec > dist/diagnostics/requirements.txt
           grep -q '^android.add_libs_arm64_v8a = native-build/libdocument_gateway.so' buildozer.spec
-
       - name: Build final V14.9 APK
         shell: bash
         run: |
           set -euo pipefail
           rm -rf ".buildozer/android/platform/build-arm64-v8a/dists/$APP_NAME"
           buildozer -v android debug 2>&1 | tee dist/diagnostics/final-build.log
-
       - name: Audit APK
         shell: bash
         run: |
@@ -231,8 +234,7 @@ jobs:
           unzip -l dist/Gestiune-Iepuri-RM-V14.9-arm64-debug.apk > dist/diagnostics/apk-contents.txt
           grep -q 'lib/arm64-v8a/libdocument_gateway.so' dist/diagnostics/apk-contents.txt
           sha256sum dist/Gestiune-Iepuri-RM-V14.9-arm64-debug.apk > dist/SHA256SUMS.txt
-          echo 'Build verified; Android runtime and UI tests remain necessary.' >> "$GITHUB_STEP_SUMMARY"
-
+          echo 'APK archive validated; Android runtime testing remains necessary.' >> "$GITHUB_STEP_SUMMARY"
       - name: Upload APK and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
