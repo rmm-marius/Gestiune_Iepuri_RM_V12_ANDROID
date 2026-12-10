@@ -23,15 +23,32 @@ GROUPS = [
     ]),
     ('Efectiv', [
         ('herd_view', 'Afișare implicită', [('Carduri', 'CARDS'), ('Tabel', 'TABLE')], 'CARDS'),
+        ('herd_col_name', 'Coloană Nume', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_sex', 'Coloană Sex', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_status', 'Coloană Status', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_birth', 'Coloană Naștere', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_age', 'Coloană Vârstă', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_tattoo', 'Coloană Tatuaj', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_breed', 'Coloană Rasă', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_line', 'Coloană Linie', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_color', 'Coloană Culoare', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_cage', 'Coloană Cușcă', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_weight', 'Coloană Greutate', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_father', 'Coloană Tată', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_mother', 'Coloană Mamă', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('herd_col_litter', 'Coloană Cuib origine', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
     ]),
     ('Cuiburi', [
         ('litter_sort', 'Ordine cuiburi', [('Cele mai recente', 'newest'), ('Cele mai vechi', 'oldest')], 'newest'),
+        ('litter_show_closed', 'Cuiburi închise', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
     ]),
     ('Genetică', [
         ('genetics_height', 'Spațiu recomandări', [('Normal', 'normal'), ('Extins', 'large')], 'normal'),
+        ('genetics_limit', 'Număr recomandări', [(str(n), str(n)) for n in (3, 5, 10)], '10'),
     ]),
     ('Alerte și Dashboard', [
         ('show_birth_alerts', 'Afișează alerte fătări', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
+        ('birth_alert_days', 'Interval alerte fătări', [(str(n) + ' zile', str(n)) for n in (3, 4, 5, 7, 10, 14)], '7'),
         ('show_health_alerts', 'Afișează scadențe medicale', [('Da', 'yes'), ('Nu', 'no')], 'yes'),
     ]),
 ]

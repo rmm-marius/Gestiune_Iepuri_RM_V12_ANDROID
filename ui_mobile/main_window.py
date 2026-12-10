@@ -4132,16 +4132,6 @@ class MorePage(BaseScrollPage):
 
         sections = [
             (
-                "Efectiv și genealogie",
-                [
-                    ("Cuști", "cages"),
-                    ("Greutate", "weight"),
-                    ("Urmași", "descendants"),
-                    ("Cuiburi", "litters"),
-                    ("Calendar reproducție", "calendar"),
-                ],
-            ),
-            (
                 "Sănătate și rapoarte",
                 [
                     ("Sănătate", "health"),
