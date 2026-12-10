@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Verify files and local import graph
+      - name: Verify files, imports and tests
         shell: bash
         run: |
           set -euo pipefail
@@ -204,6 +204,11 @@ jobs:
           } >> "$GITHUB_ENV"
           sdkmanager="$(find "$sdk" -type f -name sdkmanager -perm -u+x -print -quit)"
           test -n "$sdkmanager"
+          # Cached SDKs may contain a wrapper from a previous run. Resolve the
+          # original executable before any sdkmanager invocation.
+          if [ -f "${sdkmanager}.real" ]; then
+            sdkmanager="${sdkmanager}.real"
+          fi
           set +e
           yes | "$sdkmanager" --sdk_root="$sdk" --licenses >/dev/null
           set -e
@@ -215,8 +220,18 @@ jobs:
         run: |
           set -euo pipefail
           sdk="$ANDROID_SDK_ROOT"
-          # Resolve physical paths and wrap each file only once. This avoids
-          # the previous sdkmanager.real.real failure from duplicate aliases.
+          # Repair old wrappers before touching the SDK. The prior builds
+          # cached sdkmanager.real alongside a generated sdkmanager wrapper.
+          # Restore the original from .real, then wrap each physical file once.
+          mapfile -t originals < <(find "$sdk" -type f -name 'sdkmanager.real' -print)
+          for original in "${originals[@]}"; do
+            manager="${original%.real}"
+            if [ -f "${original}.real" ]; then
+              echo "ERROR: nested sdkmanager wrapper at $original" >&2
+              exit 1
+            fi
+            mv -f "$original" "$manager"
+          done
           declare -A seen=()
           mapfile -t found < <(find "$sdk" -type f -name sdkmanager -perm -u+x)
           test "${#found[@]}" -gt 0
@@ -225,30 +240,30 @@ jobs:
             manager="$(realpath "$candidate")"
             if [[ -n "${seen[$manager]:-}" ]]; then continue; fi
             seen[$manager]=1
-            if [[ -e "${manager}.real" ]]; then
-              echo "ERROR: existing wrapper detected at $manager; cache must be cleaned" >&2
-              exit 1
-            fi
-            mv "$manager" "${manager}.real"
-            cat > "$manager" <<'SH'
+            # Some SDK installations expose aliases for the same executable.
+            # The wrapper uses an absolute original path, not ${0}.real.
+            original="${manager}.real"
+            test ! -e "$original" || { echo "Unexpected .real: $original"; exit 1; }
+            mv "$manager" "$original"
+            cat > "$manager" <<SH
           #!/usr/bin/env bash
           set -euo pipefail
-          real="${0}.real"
-          for arg in "$@"; do
-            if [[ "$arg" == '--list' ]]; then
+          real='$original'
+          for arg in "\$@"; do
+            if [[ "\$arg" == '--list' ]]; then
               set +e
-              "$real" "$@" | awk '
+              "\$real" "\$@" | awk '
                 /build-tools;[0-9]/ {
-                  if ($0 ~ /build-tools;36[.]0[.]0[[:space:]]*\|/) print
+                  if (\$0 ~ /build-tools;36[.]0[.]0[[:space:]]*\\|/) print
                   next
                 }
                 { print }
               '
-              status="${PIPESTATUS[0]}"
-              exit "$status"
+              status="\${PIPESTATUS[0]}"
+              exit "\$status"
             fi
           done
-          exec "$real" "$@"
+          exec "\$real" "\$@"
           SH
             chmod +x "$manager"
             wrapped+=("$manager")
