@@ -20,7 +20,7 @@ env:
 
 jobs:
   preflight:
-    name: Validate complete Python source before Android build
+    name: Validate source before Android build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -34,7 +34,6 @@ jobs:
           set -euo pipefail
           python - <<'PYCODE'
           from pathlib import Path
-          from collections import defaultdict
           import ast
           import struct
           import sys
@@ -53,85 +52,75 @@ jobs:
               'native/document_gateway/document_gateway.h',
               'tests/test_v14_9_preflight.py', 'tests/test_v14_9_structure.py'
           ]
-          errors = []
-          for rel in required:
-              if not (root / rel).is_file():
-                  errors.append(f'MISSING REQUIRED FILE: {rel}')
-          if (root / 'app_runtime.py').is_file():
-              runtime = (root / 'app_runtime.py').read_text(encoding='utf-8-sig')
-              integrations = [
+          errors = [f'MISSING REQUIRED FILE: {p}' for p in required if not (root / p).is_file()]
+          runtime = root / 'app_runtime.py'
+          if runtime.is_file():
+              code = runtime.read_text(encoding='utf-8-sig')
+              for call in (
                   'install_pedigree_editor(main_window)',
                   'install_pedigree_view(main_window)',
                   'install_customization(main_window, APP_STYLE)',
                   'install_health_history(main_window)',
                   'install_finance_admin(main_window)',
                   'install_reproduction_admin(main_window)',
-                  'install_improvements(main_window)'
-              ]
-              for item in integrations:
-                  if item not in runtime:
-                      errors.append(f'MISSING INSTALL CALL: {item}')
-          reqfile = root / 'requirements_android.txt'
-          if reqfile.is_file() and 'Pillow==11.3.0' not in reqfile.read_text(encoding='utf-8'):
+                  'install_improvements(main_window)',
+              ):
+                  if call not in code:
+                      errors.append('MISSING INSTALL CALL: ' + call)
+          req = root / 'requirements_android.txt'
+          if req.is_file() and 'Pillow==11.3.0' not in req.read_text(encoding='utf-8'):
               errors.append('MISSING REQUIREMENT: Pillow==11.3.0')
           icon = root / 'assets/icon.png'
           if icon.is_file():
               data = icon.read_bytes()
-              if data[:8] != b'\x89PNG\r\n\x1a\n' or len(data) < 24:
+              if len(data) < 24 or data[:8] != b'\x89PNG\r\n\x1a\n':
                   errors.append('INVALID PNG: assets/icon.png')
               else:
-                  width, height = struct.unpack('>II', data[16:24])
-                  if width != height or width < 192:
-                      errors.append(f'INVALID ICON SIZE: {width}x{height}')
+                  w, h = struct.unpack('>II', data[16:24])
+                  if w != h or w < 192:
+                      errors.append(f'INVALID ICON SIZE: {w}x{h}')
                   else:
-                      print(f'PASS: Android icon {width}x{height}')
-
-          # Scan every first-party Python file. A missing module under a known
-          # project package is a hard failure, even when the import is inside
-          # a function or a try/except block.
-          paths = [f for f in root.rglob('*.py')
-                   if not any(x in f.relative_to(root).parts for x in
-                              ('.git', '.venv', 'venv', '__pycache__', '.buildozer',
-                               'build', 'dist', 'node_modules', 'copie'))]
+                      print(f'PASS icon: {w}x{h}')
+          excluded = {'.git', '.venv', 'venv', '__pycache__', '.buildozer',
+                      'build', 'dist', 'node_modules', 'copie'}
+          files = [f for f in root.rglob('*.py') if not (set(f.relative_to(root).parts) & excluded)]
           first_party = {'ui_mobile', 'backend', 'app_runtime', 'main'}
-          for f in paths:
+          for f in files:
               try:
                   tree = ast.parse(f.read_text(encoding='utf-8-sig'), filename=str(f))
               except (SyntaxError, UnicodeError) as exc:
-                  errors.append(f'SYNTAX/ENCODING: {f.relative_to(root)}: {exc}')
+                  errors.append(f'SYNTAX/ENCODING {f.relative_to(root)}: {exc}')
                   continue
-              module_parts = f.relative_to(root).with_suffix('').parts
-              package_parts = module_parts[:-1] if f.name != '__init__.py' else module_parts
+              parts = f.relative_to(root).with_suffix('').parts
+              package = parts if f.name == '__init__.py' else parts[:-1]
               for node in ast.walk(tree):
-                  candidates = []
                   if isinstance(node, ast.Import):
-                      candidates = [alias.name for alias in node.names]
+                      modules = [a.name for a in node.names]
                   elif isinstance(node, ast.ImportFrom):
                       if node.level:
-                          if node.level > len(package_parts):
+                          if node.level > len(package):
                               errors.append(f'BAD RELATIVE IMPORT: {f.relative_to(root)}:{node.lineno}')
                               continue
-                          prefix = package_parts[:len(package_parts) - node.level + 1]
-                          base = '.'.join((*prefix, *(node.module.split('.') if node.module else [])))
+                          prefix = package[:len(package) - node.level + 1]
+                          module = '.'.join((*prefix, *(node.module.split('.') if node.module else [])))
                       else:
-                          base = node.module or ''
-                      candidates = [base]
-                      # from package import submodule: validate if it is a file,
-                      # but do not mistake imported classes/functions for modules.
-                  for mod in candidates:
-                      if not mod or mod.split('.')[0] not in first_party:
+                          module = node.module or ''
+                      modules = [module]
+                  else:
+                      continue
+                  for module in modules:
+                      if not module or module.split('.')[0] not in first_party:
                           continue
-                      rel = Path(*mod.split('.'))
+                      rel = Path(*module.split('.'))
                       if not ((root / rel.with_suffix('.py')).is_file() or
                               (root / rel / '__init__.py').is_file()):
-                          errors.append(f'MISSING LOCAL IMPORT: {f.relative_to(root)}:{node.lineno} -> {mod}')
-
+                          errors.append(f'MISSING LOCAL IMPORT: {f.relative_to(root)}:{node.lineno} -> {module}')
           if errors:
-              print('\nPREBUILD FAILED. Fix all missing source files before starting Android:')
-              for item in sorted(set(errors)):
-                  print('ERROR:', item)
+              print('PREBUILD FAILED:')
+              for e in sorted(set(errors)):
+                  print('ERROR:', e)
               sys.exit(1)
-          print(f'PASS: {len(paths)} Python files parsed; all first-party imports resolved')
+          print(f'PASS: {len(files)} Python files; first-party imports resolved')
           PYCODE
           python -m compileall -q main.py app_runtime.py ui_mobile backend
           python tests/test_v14_9_preflight.py
@@ -226,9 +215,20 @@ jobs:
         run: |
           set -euo pipefail
           sdk="$ANDROID_SDK_ROOT"
-          mapfile -t managers < <(find "$sdk" -type f -name sdkmanager -perm -u+x)
-          test "${#managers[@]}" -gt 0
-          for manager in "${managers[@]}"; do
+          # Resolve physical paths and wrap each file only once. This avoids
+          # the previous sdkmanager.real.real failure from duplicate aliases.
+          declare -A seen=()
+          mapfile -t found < <(find "$sdk" -type f -name sdkmanager -perm -u+x)
+          test "${#found[@]}" -gt 0
+          wrapped=()
+          for candidate in "${found[@]}"; do
+            manager="$(realpath "$candidate")"
+            if [[ -n "${seen[$manager]:-}" ]]; then continue; fi
+            seen[$manager]=1
+            if [[ -e "${manager}.real" ]]; then
+              echo "ERROR: existing wrapper detected at $manager; cache must be cleaned" >&2
+              exit 1
+            fi
             mv "$manager" "${manager}.real"
             cat > "$manager" <<'SH'
           #!/usr/bin/env bash
@@ -236,6 +236,7 @@ jobs:
           real="${0}.real"
           for arg in "$@"; do
             if [[ "$arg" == '--list' ]]; then
+              set +e
               "$real" "$@" | awk '
                 /build-tools;[0-9]/ {
                   if ($0 ~ /build-tools;36[.]0[.]0[[:space:]]*\|/) print
@@ -243,15 +244,17 @@ jobs:
                 }
                 { print }
               '
-              exit "${PIPESTATUS[0]}"
+              status="${PIPESTATUS[0]}"
+              exit "$status"
             fi
           done
           exec "$real" "$@"
           SH
             chmod +x "$manager"
+            wrapped+=("$manager")
           done
           echo 'SDK Build Tools discovery pinned to stable 36.0.0' > dist/diagnostics/sdk-build-tools-pin.txt
-          "${managers[0]}" --sdk_root="$sdk" --list > dist/diagnostics/sdk-filtered-list.txt
+          "${wrapped[0]}" --sdk_root="$sdk" --list > dist/diagnostics/sdk-filtered-list.txt
           grep -q 'build-tools;36.0.0' dist/diagnostics/sdk-filtered-list.txt
           if grep -E 'build-tools;(37|38|36[.]1)' dist/diagnostics/sdk-filtered-list.txt; then exit 1; fi
       - name: Install Qt kits
@@ -320,7 +323,6 @@ jobs:
           key='android.add_libs_arm64_v8a'
           text=re.sub(r'(?m)^#?\s*'+re.escape(key)+r'\s*=.*\n','',text)
           text=re.sub(r'(?m)^\s*icon\.filename\s*=.*\n','',text)
-          # Ensure .py modules and the requested launcher image are copied.
           ext=re.search(r'(?m)^\s*source.include_exts\s*=\s*(.*)$',text)
           if ext:
               values=[x.strip() for x in ext.group(1).split(',') if x.strip()]
@@ -360,7 +362,7 @@ jobs:
           unzip -l dist/Gestiune-Iepuri-RM-V14.9-arm64-debug.apk > dist/diagnostics/apk-contents.txt
           grep -q 'lib/arm64-v8a/libdocument_gateway.so' dist/diagnostics/apk-contents.txt
           sha256sum dist/Gestiune-Iepuri-RM-V14.9-arm64-debug.apk > dist/SHA256SUMS.txt
-          echo 'APK archive validated; phone runtime test still required.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'APK archive validated; Android runtime testing remains necessary.' >> "$GITHUB_STEP_SUMMARY"
       - name: Upload APK and diagnostics
         if: always()
         uses: actions/upload-artifact@v4
