@@ -9,7 +9,9 @@ from ui_mobile.app_customization import install_into as install_customization
 from ui_mobile.health_history_admin import install_into as install_health_history
 from ui_mobile.finance_admin import install_into as install_finance_admin
 from ui_mobile.reproduction_admin import install_into as install_reproduction_admin
+from ui_mobile.genetics_pedigree_pages import install_into as install_genetics_pedigree_pages
 
+from ui_mobile.improvements_v149 import install_into as install_improvements
 APP_VERSION = '14.9'
 
 def run_app():
@@ -31,6 +33,8 @@ def run_app():
     install_health_history(main_window)
     install_finance_admin(main_window)
     install_reproduction_admin(main_window)
+    install_genetics_pedigree_pages(main_window)
+    install_improvements(main_window)
     window = main_window.MobileMainWindow()
     window.resize(430, 820)
     window.show()
