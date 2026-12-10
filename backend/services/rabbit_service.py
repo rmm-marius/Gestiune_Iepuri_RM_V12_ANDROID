@@ -112,13 +112,32 @@ class RabbitService:
         if not r:return False
         if status not in VALID_STATUS:raise RabbitValidationError('Status de arhivare invalid.')
         r.status=status; self.db.commit(); self.audit.log(f'ARCHIVE RABBIT id={r.id} status={status}'); return True
-    def permanent_delete(self,rabbit_id):
-        r=self.get_by_id(rabbit_id)
-        if not r:return False
-        refs=self.db.query(ReproductionRecord).filter((ReproductionRecord.male_id==rabbit_id)|(ReproductionRecord.female_id==rabbit_id)).count()
-        descendants=self.db.query(Rabbit).filter((Rabbit.father_id==rabbit_id)|(Rabbit.mother_id==rabbit_id)).count()
-        if refs or descendants:raise RabbitValidationError('Nu se poate șterge definitiv: există istoric sau descendenți. Folosește Arhivează.')
-        self.db.delete(r);self.db.commit();self.audit.log(f'PERMANENT DELETE RABBIT id={rabbit_id}');return True
+    def permanent_delete(self, rabbit_id):
+        """Ștergere doar pentru fișe fără istoric sau legături asociate."""
+        from backend.database.models import HealthRecord, WeightRecord, HerdEvent, FinancialRecord
+        r = self.get_by_id(rabbit_id)
+        if not r:
+            return False
+        refs = self.db.query(ReproductionRecord).filter(
+            (ReproductionRecord.male_id == rabbit_id) |
+            (ReproductionRecord.female_id == rabbit_id)).count()
+        descendants = self.db.query(Rabbit).filter(
+            (Rabbit.father_id == rabbit_id) |
+            (Rabbit.mother_id == rabbit_id)).count()
+        other = sum((
+            self.db.query(HealthRecord).filter_by(rabbit_id=rabbit_id).count(),
+            self.db.query(WeightRecord).filter_by(rabbit_id=rabbit_id).count(),
+            self.db.query(HerdEvent).filter_by(rabbit_id=rabbit_id).count(),
+            self.db.query(FinancialRecord).filter_by(rabbit_id=rabbit_id).count(),
+        ))
+        if refs or descendants or other:
+            raise RabbitValidationError(
+                'Nu se poate șterge definitiv: există pedigree, reproducție '
+                'sau istoric asociat. Folosește Arhivează.')
+        self.db.delete(r)
+        self.db.commit()
+        self.audit.log(f'PERMANENT DELETE RABBIT id={rabbit_id}')
+        return True
     def by_status(self,*statuses):return self.db.query(Rabbit).filter(Rabbit.status.in_(statuses)).order_by(Rabbit.name).all()
     def active(self):return self.by_status('ACTIVE')
     def breeding(self):return self.by_status('BREEDING')
